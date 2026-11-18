@@ -85,7 +85,7 @@ class YTChatReader:
         for f in CHAT_DIR.glob(f"{self.login}.live_chat.json*"):
             f.unlink(missing_ok=True)
         self._proc = subprocess.Popen(
-            [sys.executable, "-m", "yt_dlp", *yt_cookie_args(), "--skip-download", "--write-subs", "--sub-langs", "live_chat",
+            [sys.executable, "-m", "yt_dlp", *yt_cookie_args(f"chat-{self.login}"), "--skip-download", "--write-subs", "--sub-langs", "live_chat",
              "--no-warnings", "--quiet", "--no-continue", "-o", str(out), self.url],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
         got, pos, started = 0, 0, time.time()
@@ -122,7 +122,7 @@ class YTChatReader:
             self.mode = "off"
             return
         try:
-            vid = subprocess.run([sys.executable, "-m", "yt_dlp", *yt_cookie_args(), "--print", "id", "--no-warnings", self.url],
+            vid = subprocess.run([sys.executable, "-m", "yt_dlp", *yt_cookie_args(f"chat-{self.login}"), "--print", "id", "--no-warnings", self.url],
                                  capture_output=True, text=True, timeout=60, creationflags=NO_WINDOW).stdout.strip()
             yt = _yt_client(acc)
             items = yt.videos().list(part="liveStreamingDetails", id=vid).execute().get("items", [])

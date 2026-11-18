@@ -29,12 +29,14 @@ moment ─► cut from buffer ─► Whisper (GPU) ─► Claude judge ─► re
 Run only one copy at a time. Two copies on the same database post every clip twice.
 
 ## YouTube from a server
-YouTube blocks datacenter IPs (AWS etc.) with "Sign in to confirm you're not a bot". The panel then shows that
-error on YouTube channels. To fix it:
-1. Sign in to YouTube in a browser with a **spare** Google account.
-2. Export cookies for youtube.com in Netscape format (e.g. the "Get cookies.txt LOCALLY" extension).
-3. Copy the file to `data/youtube_cookies.txt` on the server (or set `YT_COOKIES_FILE`), then restart.
-4. yt-dlp also needs a JavaScript runtime for YouTube: install [Deno](https://deno.com) on the server.
+YouTube bot-checks datacenter IPs (AWS etc.) and refuses them video even when signed in. Both of these fix it:
+1. **Cookies.** In an incognito window, sign in to YouTube with a spare Google account, export youtube.com cookies
+   in Netscape format (e.g. the "Get cookies.txt LOCALLY" extension), then close the window. Put the file at
+   `data/youtube_cookies.txt` (or set `YT_COOKIES_FILE`).
+2. **A non-AWS exit IP for YouTube only.** Install Cloudflare WARP, set it to proxy mode
+   (`warp-cli mode proxy`, `warp-cli proxy port 40000`, `warp-cli connect`) and set
+   `YT_PROXY=socks5://127.0.0.1:40000` in `.env`.
+3. Install [Deno](https://deno.com) and `pip install -U "yt-dlp[default]"` (YouTube challenge solver). Restart.
 
 ## Production
 Runs on an EC2 GPU box behind Nginx (HTTPS) as `autosocial.service`. Deploy notes, server layout and open

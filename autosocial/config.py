@@ -20,13 +20,27 @@ SFX_DIR = ASSETS / "sfx"
 for _d in (DATA, BUFFER_DIR, CLIPS_DIR, RENDERS_DIR, EXPORT_DIR, SFX_DIR):
     _d.mkdir(parents=True, exist_ok=True)
 
-# YouTube blocks datacenter IPs (AWS etc.) with "Sign in to confirm you're not a bot". A cookies.txt
-# (Netscape format) exported from a signed-in browser lets yt-dlp through. Use a spare Google account.
+# YouTube blocks datacenter IPs (AWS etc.) with "Sign in to confirm you're not a bot", and refuses video
+# to AWS IPs even when signed in. What works: a cookies.txt (Netscape format) from a signed-in browser
+# (spare Google account) PLUS a non-AWS exit IP, e.g. Cloudflare WARP in proxy mode:
+#   YT_PROXY=socks5://127.0.0.1:40000
 YT_COOKIES = Path(os.getenv("YT_COOKIES_FILE", "").strip() or DATA / "youtube_cookies.txt")
+YT_PROXY = os.getenv("YT_PROXY", "").strip()
+_YT_COOKIE_COPIES = DATA / "ytcookies"
 
 
-def yt_cookie_args():
-    return ["--cookies", str(YT_COOKIES)] if YT_COOKIES.is_file() else []
+def yt_cookie_args(tag="default"):
+    """yt-dlp args for YouTube: proxy + cookies. Each process gets its own copy of the cookie file,
+    since yt-dlp writes cookies back on exit and parallel writers would corrupt the shared file."""
+    args = ["--proxy", YT_PROXY] if YT_PROXY else []
+    if YT_COOKIES.is_file():
+        _YT_COOKIE_COPIES.mkdir(parents=True, exist_ok=True)
+        copy = _YT_COOKIE_COPIES / f"{tag}.txt"
+        if not copy.exists() or copy.stat().st_mtime < YT_COOKIES.stat().st_mtime:
+            shutil.copyfile(YT_COOKIES, copy)
+            os.chmod(copy, 0o600)
+        args += ["--cookies", str(copy)]
+    return args
 
 
 YT_BLOCKED_MSG = "Blocked by YouTube bot check. Needs a cookies file."

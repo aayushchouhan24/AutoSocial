@@ -99,7 +99,7 @@ class Recorder:
             # yt-dlp instead of streamlink: it takes a cookies file, which YouTube needs from datacenter IPs
             h = re.search(r"(\d{3,4})p", self.quality)
             fmt = f"best[height<={h.group(1)}]/best" if h else "best"
-            return [PYTHON, "-m", "yt_dlp", *yt_cookie_args(), "-f", fmt, "--hls-use-mpegts", "--no-part",
+            return [PYTHON, "-m", "yt_dlp", *yt_cookie_args(f"rec-{self.login}"), "-f", fmt, "--hls-use-mpegts", "--no-part",
                     "--no-warnings", "--quiet", "-o", "-", self.url]
         sl_cmd = [PYTHON, "-m", "streamlink", "--stdout", "--loglevel", "warning",
                   "--twitch-low-latency", "--hls-live-edge", "3", "--stream-segment-threads", "2",
