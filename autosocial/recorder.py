@@ -10,7 +10,7 @@ import numpy as np
 
 import re
 
-from .config import BUFFER_DIR, FFMPEG, PYTHON, TWITCH_OAUTH_TOKEN, YT_BLOCKED_MSG, yt_cookie_args
+from .config import BUFFER_DIR, FFMPEG, PYTHON, TWITCH_OAUTH_TOKEN, YT_BLOCKED_HELP, YT_BLOCKED_MSG, yt_cookie_args
 from .events import log, publish
 
 SEG_SECONDS = 4
@@ -147,7 +147,7 @@ class Recorder:
             msg = " | ".join(l for l in sl_err if l.strip())
             if "confirm you" in msg and "not a bot" in msg:
                 if self.last_error != YT_BLOCKED_MSG:
-                    log(f"[{self.login}] {YT_BLOCKED_MSG}", "error")
+                    log(f"[{self.login}] {YT_BLOCKED_MSG} Fix: {YT_BLOCKED_HELP}", "error")
                 self._set("error", YT_BLOCKED_MSG)
             elif "No playable streams" in msg or "not currently live" in msg or "offline" in msg.lower() or not msg:
                 self._set("offline")

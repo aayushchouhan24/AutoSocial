@@ -158,7 +158,8 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 .legend i { display: inline-block; width: 7px; height: 7px; border-radius: 2px; margin-right: 4px; }
 .ch-actions { display: flex; gap: 6px; margin-top: 12px; flex-wrap: wrap; }
 .player { width: 100%; aspect-ratio: 16/9; border: 0; border-radius: 8px; margin-top: 10px; }
-.ch .err { color: var(--destructive); font-size: 12px; margin-top: 6px; word-break: break-word; }
+.ch .err { color: var(--warning); font-size: 12px; margin-top: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ch .err:empty { display: none; }
 .feed-card { position: sticky; top: 84px; max-height: calc(100dvh - 104px); overflow: auto; overscroll-behavior: contain; }
 .feed-item { display: flex; gap: 10px; padding: 10px 0; border-top: 1px solid var(--border); align-items: center; min-width: 0; }
 .feed-item:first-child { border-top: 0; }

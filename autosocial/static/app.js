@@ -143,7 +143,7 @@ function renderLive() {
         : `YouTube · ${c.rec_state === "error" ? "error" : "offline"}`)
       : c.viewers != null ? `${c.viewers.toLocaleString()} watching` : c.rec_state;
     $(".ch-title", el).textContent = [c.game, c.title].filter(Boolean).join(" · ");
-    $(".err", el).textContent = c.rec_state === "error" ? c.rec_error : "";
+    $(".err", el).textContent = $(".err", el).title = c.rec_state === "error" ? c.rec_error : "";
     updateStats(el, c.stats || {}, c.series || null);
   }
 }
