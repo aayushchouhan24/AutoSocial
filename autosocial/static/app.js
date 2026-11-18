@@ -459,10 +459,13 @@ function srcGroup(values, title, desc, rows) {
     <div><div class="rules"><div class="rh"></div><div class="rh">Twitch</div><div class="rh">YouTube</div>
     ${rows.map(([k, label, help]) => `<div><div class="label" style="margin:0">${label}</div><div class="help">${help}</div></div>${inp(k + "_twitch")}${inp(k + "_yt")}`).join("")}</div></div></div>`;
 }
-const barGroup = values => `<div class="sgroup"><div><h2>Posting bar</h2><p>The one number that decides Waiting vs Below the bar.</p></div>
-  <div class="sfield"><label class="label" for="simplebar">Post clips scoring at least</label>
-  <input class="input" id="simplebar" type="number" min="0" max="100" step="1" style="width:110px" value="${esc(values.auto_approve_min_virality_twitch ?? 46)}">
-  <div class="help">Lower = more clips post. On save, clips move between Waiting and Below the bar right away.</div></div></div>`;
+const barGroup = values => `<div class="sgroup"><div><h2>Posting bar</h2><p>Decides Waiting vs Below the bar. Lower = more clips post. On save, clips move between Waiting and Below the bar right away.</p></div>
+  <div class="sfields">
+    <div class="sfield"><label class="label" for="bar-tw">Twitch: post clips scoring at least</label>
+    <input class="input" id="bar-tw" name="auto_approve_min_virality_twitch" type="number" min="0" max="100" step="1" style="width:110px" value="${esc(values.auto_approve_min_virality_twitch ?? 46)}"></div>
+    <div class="sfield"><label class="label" for="bar-yt">YouTube: post clips scoring at least</label>
+    <input class="input" id="bar-yt" name="auto_approve_min_virality_yt" type="number" min="0" max="100" step="1" style="width:110px" value="${esc(values.auto_approve_min_virality_yt ?? 46)}"></div>
+  </div></div>`;
 const rulesGroup = values => barGroup(values) +
   srcGroup(values, "Rejection rules", 'A clip is dropped at the first rule it fails, in this order. Twitch and YouTube creators have separate values. Speech in a language outside "Stream languages" is also dropped.', RULES) +
   `<details class="adv"><summary>Advanced: how the score is made (you don't need this)</summary>` +
@@ -515,8 +518,6 @@ $("#save-settings").onclick = async () => {
     out[i.name] = i.type === "checkbox" ? i.checked : i.type === "number" ? +i.value
       : i.hasAttribute("data-list") ? i.value.split(",").map(s => s.trim()).filter(Boolean) : i.value;
   });
-  const bar = Math.max(0, Math.min(100, Math.round(+$("#simplebar").value)));
-  out.auto_approve_min_virality_twitch = out.auto_approve_min_virality_yt = bar;
   SETTINGS = await api("/api/settings", { method: "PUT", body: out });
   const r = await api("/api/rescore", { method: "POST" });
   toast(r.approved || r.lowered ? `Settings saved. ${r.approved} clips moved to Waiting, ${r.lowered} moved below the bar.` : "Settings saved.");
