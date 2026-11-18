@@ -221,6 +221,12 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 .rules .rh { font-size: 12px; font-weight: 600; color: var(--muted-fg); }
 .rules .help { font-size: 12px; color: var(--muted-fg); margin-top: 2px; }
 .rules .input { width: 100%; }
+.barctl { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; font-size: 13px; font-weight: 500; }
+.barctl .input { width: 72px; text-align: center; font-weight: 600; }
+.adv { border-top: 1px solid var(--border); padding: 14px 0; }
+.adv > summary { cursor: pointer; color: var(--muted-fg); font-size: 13px; font-weight: 500; }
+.adv[open] > summary { margin-bottom: 8px; }
+.adv .sgroup { border-top: 0; }
 @media (max-width: 560px) { .rules { grid-template-columns: minmax(0, 1fr) 76px 76px; gap: 10px 8px; } }
 .sfield .label { margin-top: 0; } .sfield .input { width: 100%; }
 .sfield .help { font-size: 12px; color: var(--muted-fg); margin-top: 4px; }

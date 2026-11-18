@@ -402,6 +402,27 @@ async def put_settings(values: dict):
     return db.settings()
 
 
+class BarIn(BaseModel):
+    bar: int
+
+
+@app.post("/api/bar")
+async def set_bar(p: BarIn):
+    """The one number that splits Waiting from Below the bar: posting score for Twitch and YouTube.
+    Re-checks waiting and below-bar clips right away (no AI cost)."""
+    bar = max(0, min(100, int(p.bar)))
+    db.set_settings({"auto_approve_min_virality_twitch": bar, "auto_approve_min_virality_yt": bar})
+    checked, up, down = await asyncio.to_thread(publisher.rescore_rejected)
+    return {"bar": bar, "checked": checked, "approved": up, "lowered": down}
+
+
+@app.post("/api/rescore")
+async def rescore():
+    """Re-check waiting and below-bar clips with the current score settings (no AI cost)."""
+    checked, up, down = await asyncio.to_thread(publisher.rescore_rejected)
+    return {"checked": checked, "approved": up, "lowered": down}
+
+
 @app.get("/api/logs")
 def logs(limit: int = 200):
     return db.logs(limit)

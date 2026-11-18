@@ -198,7 +198,9 @@ function renderFeed() {
 // ---------------------------------------------------------------- view (waiting clips)
 let VFILTER = "waiting";
 async function loadReview() {
-  const [rows, accs] = await Promise.all([api("/api/moments?status=approved,scheduled,review,rejected&limit=120"), api("/api/accounts")]);
+  const [rows, accs, st] = await Promise.all([api("/api/moments?status=approved,scheduled,review,rejected&limit=120"), api("/api/accounts"), api("/api/settings")]);
+  SETTINGS = st.values;
+  const bar = SETTINGS.auto_approve_min_virality_twitch ?? 46;
   const social = accs.accounts.filter(a => a.platform !== "export");
   rows.forEach(m => MOMENTS.set(m.id, m));
   const has = rows.filter(m => m.video_url);
@@ -210,10 +212,21 @@ async function loadReview() {
       <button data-v="waiting" class="${VFILTER === "waiting" ? "on" : ""}">Waiting to post (${waiting.length})</button>
       <button data-v="below" class="${VFILTER === "below" ? "on" : ""}">Below the bar (${below.length})</button>
       <button data-v="all" class="${VFILTER === "all" ? "on" : ""}">All with video (${has.length})</button></div>
-      <span class="muted sm">Autopilot posts the best waiting clip at each posting time. Pick any clip and post it yourself to the account you want.</span></div>
+      <form class="barctl" id="barctl"><label for="bar">Post clips scoring</label>
+        <input class="input" id="bar" type="number" min="0" max="100" step="1" value="${esc(bar)}">
+        <span>or more</span><button class="btn sm">Apply</button></form></div>
+    <p class="muted sm" style="margin:-4px 0 14px">Lower = more clips post, fewer below the bar. Clips move between Waiting and Below the bar right away. Autopilot posts the best waiting clip at each posting time.</p>
     ${list.length ? `<div class="view-grid">${list.map(m => viewCard(m, social)).join("")}</div>`
       : `<div class="empty"><b>${VFILTER === "below" ? "No below-bar clips" : "Nothing waiting"}</b>${VFILTER === "below" ? "Clips that scored under the autopilot bar stay here for 6 hours." : "New clips appear here as soon as they're edited."}</div>`}`;
   $$("#vfilter button").forEach(b => b.onclick = () => { VFILTER = b.dataset.v; loadReview(); });
+  $("#barctl").onsubmit = async e => {
+    e.preventDefault();
+    const btn = $("#barctl button"); btn.disabled = true; btn.textContent = "Applying...";
+    try {
+      const r = await api("/api/bar", { method: "POST", body: { bar: +$("#bar").value } });
+      toast(`Posting score set to ${r.bar}. ${r.approved} clips moved to Waiting, ${r.lowered} moved below the bar.`);
+    } finally { loadReview(); }
+  };
   $$("[data-postto]").forEach(b => b.onclick = async () => {
     const acc = social.find(a => a.id === +b.dataset.acc);
     if (!confirm(`Post this clip to ${acc.name} now?`)) return;
@@ -462,7 +475,9 @@ function srcGroup(values, title, desc, rows) {
 }
 const rulesGroup = values =>
   srcGroup(values, "Rejection rules", 'A clip is dropped at the first rule it fails, in this order. Twitch and YouTube creators have separate values. Speech in a language outside "Stream languages" is also dropped.', RULES) +
-  srcGroup(values, "How the score is made", "The AI critic scores each finished short on these 8 things (0-100). The virality score is their weighted average plus the boost: a bigger weight makes that factor count more, 0 ignores it. This score is what rules 5 and 6 compare against.", SCORE);
+  `<details class="adv"><summary>Advanced: how the score is made (you don't need this)</summary>` +
+  srcGroup(values, "How the score is made", "The AI critic scores each finished short on these 8 things (0-100). The virality score is their weighted average plus the boost: a bigger weight makes that factor count more, 0 ignores it. This score is what rules 5 and 6 compare against.", SCORE) +
+  `</details>`;
 const SMETA = [
   ["What to watch", "Auto-discovery needs Twitch API keys. Manual channels are always watched.", [
     ["auto_categories", "Games to watch", "Exact Twitch names, comma separated. \"Name | 10\" = priority game, its top 10 always watched first"], ["auto_top_n", "Top streams per game", ""],
@@ -511,7 +526,8 @@ $("#save-settings").onclick = async () => {
       : i.hasAttribute("data-list") ? i.value.split(",").map(s => s.trim()).filter(Boolean) : i.value;
   });
   SETTINGS = await api("/api/settings", { method: "PUT", body: out });
-  toast("Settings saved.");
+  const r = await api("/api/rescore", { method: "POST" });
+  toast(r.approved || r.lowered ? `Settings saved. ${r.approved} clips moved to Waiting, ${r.lowered} moved below the bar.` : "Settings saved.");
 };
 
 // ---------------------------------------------------------------- logs

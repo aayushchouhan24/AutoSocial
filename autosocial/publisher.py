@@ -299,6 +299,51 @@ def next_slots(acc, n=3):
     return out[:n]
 
 
+def rescore_rejected(cfg=None):
+    """Re-apply the CURRENT score settings (weights, boost, flop cutoff, autopilot bar; per Twitch/YouTube)
+    to clips that were dropped only for their score. Uses the critic's saved factor scores, so no AI call.
+    Clips that now pass are approved; the rest keep their new score. Returns (checked, approved)."""
+    from pathlib import Path
+    from .critic import weighted_score
+    cfg = cfg or db.settings()
+    cutoff = time.time() - float(cfg["max_clip_age_hours"]) * 3600
+    checked = approved = lowered = 0
+    rows = db.find("moments", {"status": {"$in": ["rejected", "approved"]}, "render_path": {"$ne": None},
+                               "created_at": {"$gt": cutoff}},
+                   fields=["virality", "channel", "error", "trigger", "render_path", "status"])
+    # an approved clip that is already posted / queued for posting stays as it is
+    busy = {p["moment_id"] for p in db.find("posts", {"moment_id": {"$in": [r["id"] for r in rows]},
+                                                      "status": {"$ne": "failed"}}, fields=["moment_id"])}
+    for m in rows:
+        err = m.get("error") or ""
+        if m["status"] == "rejected" and not (err.startswith("below autopilot bar") or err.startswith("critic: predicted flop")):
+            continue                                   # dropped by the judge / language / staleness: not a score call
+        if m["status"] == "approved" and (m["id"] in busy or m.get("trigger") == "manual"):
+            continue
+        v = db.jl(m["virality"])
+        if not isinstance(v, dict) or not v.get("scores") or not Path(m["render_path"]).exists():
+            continue
+        v = weighted_score(dict(v, virality_score=v.get("ai_score", v["virality_score"])), cfg, m["channel"])
+        sc, ch = v["virality_score"], m["channel"]
+        flop = int(per_source(cfg, "critic_reject_below", ch))
+        bar = int(per_source(cfg, "auto_approve_min_virality", ch))
+        checked += 1
+        if cfg["auto_approve"] and sc >= max(bar, flop):
+            if m["status"] != "approved":
+                approved += 1
+                publish("moment", {"id": m["id"], "status": "approved"})
+            db.update_moment(m["id"], status="approved", virality=v, error=None)
+        else:
+            why = f"critic: predicted flop ({sc})" if sc < flop else f"below autopilot bar ({sc} < {bar})"
+            if m["status"] == "approved":
+                lowered += 1
+                publish("moment", {"id": m["id"], "status": "rejected"})
+            db.update_moment(m["id"], status="rejected", virality=v, error=f"{why} - {v.get('summary', '')[:200]}")
+    if checked:
+        log(f"re-checked {checked} clips with current settings: {approved} moved to waiting, {lowered} moved below the bar")
+    return checked, approved, lowered
+
+
 def autopilot_promote(cfg):
     """Autopilot: clips waiting in Review that pass the quality bar are approved automatically."""
     if not cfg["auto_approve"]:
