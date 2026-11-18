@@ -23,7 +23,7 @@ for _d in (DATA, BUFFER_DIR, CLIPS_DIR, RENDERS_DIR, EXPORT_DIR, SFX_DIR):
 # YouTube blocks datacenter IPs (AWS etc.) with "Sign in to confirm you're not a bot", and refuses video
 # to AWS IPs even when signed in. What works: a cookies.txt (Netscape format) from a signed-in browser
 # (spare Google account) PLUS a non-AWS exit IP, e.g. Cloudflare WARP in proxy mode:
-#   YT_PROXY=socks5://127.0.0.1:40000
+#   YT_PROXY=http://127.0.0.1:40000
 YT_COOKIES = Path(os.getenv("YT_COOKIES_FILE", "").strip() or DATA / "youtube_cookies.txt")
 YT_PROXY = os.getenv("YT_PROXY", "").strip()
 _YT_COOKIE_COPIES = DATA / "ytcookies"
@@ -67,6 +67,17 @@ PYTHON = sys.executable
 YT_CLIENT_SECRET = DATA / "youtube_client_secret.json"
 YT_TOKEN = DATA / "youtube_token.json"
 
+PER_SOURCE_KEYS = ("detect_threshold", "cooldown_sec", "max_queue_wait_min", "judge_min_confidence",
+                   "critic_reject_below", "auto_approve_min_virality")
+
+
+def per_source(cfg, key, channel):
+    """A rejection-rule setting for this channel's source: `<key>_yt` for YouTube creators (logins
+    starting with "yt-"), `<key>_twitch` otherwise. Falls back to the old shared `<key>`."""
+    v = cfg.get(f"{key}_{'yt' if str(channel or '').startswith('yt-') else 'twitch'}")
+    return cfg.get(key) if v is None else v
+
+
 # Every key here shows up in the panel's Settings page.
 DEFAULT_SETTINGS = {
     # --- what to watch
@@ -79,9 +90,20 @@ DEFAULT_SETTINGS = {
     "max_recorders": 24,
     "quality": "1080p60,1080p,best",
     "buffer_minutes": 120,
+    # --- rejection rules, separate for Twitch and YouTube sources (see per_source)
+    "detect_threshold_twitch": 5.0,          # live trigger score a moment needs
+    "detect_threshold_yt": 5.0,
+    "cooldown_sec_twitch": 180,              # quiet time after a clip on the same channel
+    "cooldown_sec_yt": 180,
+    "max_queue_wait_min_twitch": 20,         # clips waiting longer than this are dropped as stale
+    "max_queue_wait_min_yt": 45,
+    "judge_min_confidence_twitch": 0.5,      # AI judge must be at least this sure (0-1)
+    "judge_min_confidence_yt": 0.5,
+    "critic_reject_below_twitch": 30,        # critic's predicted score below this = flop, dropped
+    "critic_reject_below_yt": 30,
+    "auto_approve_min_virality_twitch": 46,  # autopilot posts clips scoring at least this
+    "auto_approve_min_virality_yt": 46,
     # --- live moment detection
-    "detect_threshold": 4.0,
-    "cooldown_sec": 90,
     "max_clips_per_channel_hour": 4,   # per Twitch channel; your YouTube creators are not capped
     "chat_lag_sec": 6,
     "pre_sec": 150,                 # context: the AI reads this much stream before the moment
@@ -94,7 +116,6 @@ DEFAULT_SETTINGS = {
     "story_scan_min": 0.7,           # only moments the AI is this sure about
     # --- AI judge
     "claude_effort": "medium",
-    "judge_min_confidence": 0.6,
     "whisper_model": "large-v3",          # full model: noticeably better on Hindi/Hinglish than turbo
     "whisper_cpu_model": "small",
     "youtube_speech_language": "hi",  # your YouTube creators speak Hindi/Hinglish ("" = auto-detect)
@@ -102,8 +123,6 @@ DEFAULT_SETTINGS = {
     "critic_enabled": True,
     "critic_rounds": 2,              # max auto re-edits per clip
     "critic_target": 78,             # stop editing once the predicted score reaches this
-    "auto_approve_min_virality": 46,   # post clips scoring above 45
-    "critic_reject_below": 35,       # auto-reject predicted flops (manual clips are never auto-rejected)
     # --- edit
     "render_fps": 0,                 # 0 = match source (60 for 60fps streams)
     "caption_font": "Montserrat Black",

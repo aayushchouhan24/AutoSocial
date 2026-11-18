@@ -35,7 +35,7 @@ YouTube bot-checks datacenter IPs (AWS etc.) and refuses them video even when si
    `data/youtube_cookies.txt` (or set `YT_COOKIES_FILE`).
 2. **A non-AWS exit IP for YouTube only.** Install Cloudflare WARP, set it to proxy mode
    (`warp-cli mode proxy`, `warp-cli proxy port 40000`, `warp-cli connect`) and set
-   `YT_PROXY=socks5://127.0.0.1:40000` in `.env`.
+   `YT_PROXY=http://127.0.0.1:40000` in `.env`.
 3. Install [Deno](https://deno.com) and `pip install -U "yt-dlp[default]"` (YouTube challenge solver). Restart.
 
 ## Production

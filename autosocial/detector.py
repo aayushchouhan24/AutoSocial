@@ -5,6 +5,7 @@ Every channel is compared against its *own* recent baseline (median/MAD of the l
 treated fairly.
 """
 import re
+from .config import per_source
 import statistics
 import time
 from collections import Counter, deque
@@ -160,14 +161,14 @@ class ChannelDetector:
         return self._trigger(now, t, score, parts, cfg)
 
     def _trigger(self, now, t, score, parts, cfg):
-        thr = float(cfg["detect_threshold"]) * (0.7 if self.no_chat else 1.0)   # YouTube: audio/visual only
+        thr = float(per_source(cfg, "detect_threshold", self.login)) * (0.7 if self.no_chat else 1.0)   # YouTube: audio/visual only
         if self.armed:
             if score > self.armed["score"]:
                 self.armed.update(t=t, score=score, parts=parts)
             if t - self.armed["t"] >= 8:
                 m = self._make_moment(self.armed, cfg)
                 self.armed = None
-                self.cooldown_until = now + float(cfg["cooldown_sec"])
+                self.cooldown_until = now + float(per_source(cfg, "cooldown_sec", self.login))
                 return m
             return None
         if score >= thr and now >= self.cooldown_until and self.warm():

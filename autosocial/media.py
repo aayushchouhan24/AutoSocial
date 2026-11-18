@@ -256,7 +256,9 @@ def detect_facecam(src):
         ch = cw
         fx = min(max(0.0, cx - cw / 2), 1 - cw)
         fy = min(max(0.0, cy - ch * 0.45), 1 - ch)
-    return {"x": round(fx, 4), "y": round(fy, 4), "w": round(cw, 4), "h": round(ch, 4)}, "stacked"
+    # face centre + size (frame-normalised) so the render can centre the streamer in the top panel
+    return {"x": round(fx, 4), "y": round(fy, 4), "w": round(cw, 4), "h": round(ch, 4),
+            "fcx": round(cx, 4), "fcy": round(cy, 4), "fw": round(w, 4), "fh": round(h, 4)}, "stacked"
 
 
 def audio_holes(src, min_len=0.2):

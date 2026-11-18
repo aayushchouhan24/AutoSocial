@@ -148,6 +148,28 @@ def build_ass(words, plan, layout, channel, dur, cfg, cards=()):
 
 
 # ---------------------------------------------------------------- render
+def cam_crop(fc, W, H, panel=1080 / 640):
+    """Pixel crop (x, y, w, h) for the top facecam panel: the panel's aspect, inside the webcam box,
+    with the streamer's face centred (eyes a touch above the middle). Without a known face it is the
+    centre of the webcam box, as before."""
+    bx, by, bw, bh = fc["x"] * W, fc["y"] * H, fc["w"] * W, fc["h"] * H
+    if bw / bh > panel:
+        cw, ch = bh * panel, bh
+    else:
+        cw, ch = bw, bw / panel
+    if fc.get("fw"):
+        # don't let the face get tiny in a big/wide cam: face about a third of the panel height
+        ch_face = fc.get("fh", fc["fw"]) * H * 3.0
+        if ch_face < ch:
+            ch, cw = max(ch_face, ch * 0.55), max(ch_face, ch * 0.55) * panel
+    fx = fc.get("fcx", fc["x"] + fc["w"] / 2) * W
+    fy = fc.get("fcy", fc["y"] + fc["h"] / 2) * H
+    x = min(max(bx, fx - cw / 2), bx + bw - cw)
+    y = min(max(by, fy - ch * 0.45), by + bh - ch)
+    ev = lambda n: max(2, int(n) // 2 * 2)
+    return ev(x), ev(y), ev(cw), ev(ch)
+
+
 def pick_layout(layout, facecam):
     has_cam = bool(facecam and "w" in facecam)
     if layout in (None, "", "auto"):
@@ -255,10 +277,10 @@ def render(raw: Path, plan: dict, words: list, channel: str, layout: str, faceca
     fps = int(cfg.get("render_fps") or 0) or (60 if info.get("fps", 30) >= 50 else 30)
     fps = min(fps, int(round(info.get("fps", fps))) or fps)
     if layout == "stacked":
-        fc = facecam
+        cx_, cy_, cw_, ch_ = cam_crop(facecam, info["w"], info["h"])
         v += (f"[src]split=2[c][g];"
-              f"[c]crop=iw*{fc['w']}:ih*{fc['h']}:iw*{fc['x']}:ih*{fc['y']},"
-              f"scale=1080:640:force_original_aspect_ratio=increase:{SCALE},crop=1080:640,{SHARP},setsar=1[cam];"
+              f"[c]crop={cw_}:{ch_}:{cx_}:{cy_},"
+              f"scale=1080:640:{SCALE},{SHARP},setsar=1[cam];"
               f"[g]crop=ih*1080/1280:ih,scale=1080:1280:{SCALE},{SHARP},setsar=1[game];[cam][game]vstack[base];")
     elif layout == "center":
         # full-screen camera / IRL: 9:16 crop centred on the streamer's face (falls back to frame centre)

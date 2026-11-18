@@ -5,6 +5,7 @@ import time
 
 from . import db
 from .config import CLIPS_DIR, DATA, RENDERS_DIR
+from .config import per_source
 from .events import log, publish
 from pathlib import Path
 
@@ -92,8 +93,8 @@ class Pipeline:
     async def _process(self, mid):
         m = db.moment(mid)
         cfg = db.settings()
-        if m["status"] == "detected" and m["trigger"] != "manual" and time.time() - m["end_ts"] > (45 if str(m["channel"]).startswith("yt-") else 20) * 60:
-            self.set_status(mid, "dismissed", error="stale: waited too long in the queue")
+        if m["status"] == "detected" and m["trigger"] != "manual" and time.time() - m["end_ts"] > float(per_source(cfg, "max_queue_wait_min", m["channel"])) * 60:
+            self.set_status(mid, "dismissed", error=f"stale: waited over {per_source(cfg, 'max_queue_wait_min', m['channel'])} min in the queue")
             return
         wait = m["end_ts"] + 10 - time.time()          # let the recorder flush the last segment
         if wait > 0 and m["status"] == "detected":
@@ -159,8 +160,8 @@ class Pipeline:
             log(f"#{mid} {m['channel']}: judge {'KEEP' if v['keep'] else 'drop'} "
                 f"{v['category']} {v['confidence']:.2f} - {v['title']}")
         v = m["judge"]
-        if m["trigger"] != "manual" and v.get("ai", True) and (not v["keep"] or v["confidence"] < float(cfg["judge_min_confidence"])):
-            self.set_status(mid, "rejected", error=v.get("reason"))
+        if m["trigger"] != "manual" and v.get("ai", True) and (not v["keep"] or v["confidence"] < float(per_source(cfg, "judge_min_confidence", m["channel"]))):
+            self.set_status(mid, "rejected", error=f"judge: {'drop' if not v['keep'] else 'confidence ' + format(v['confidence'], '.2f')} - {v.get('reason') or ''}"[:400])
             return
         await self._render(mid)
 
@@ -239,17 +240,18 @@ class Pipeline:
             rep["history"] = history
             fields["virality"] = rep
         status = "review"
-        if rep and m["trigger"] != "manual" and auto_edit and rep["virality_score"] < int(cfg["critic_reject_below"]):
+        if rep and m["trigger"] != "manual" and auto_edit and rep["virality_score"] < int(per_source(cfg, "critic_reject_below", m["channel"])):
             status = "rejected"
             fields["error"] = f"critic: predicted flop ({rep['virality_score']}) - {rep['summary'][:200]}"
         elif cfg["auto_approve"] and plan.get("ai", True):
             # autopilot: a clip either clears the bar and posts, or is dropped. Nothing waits for approval.
-            ok = rep["virality_score"] >= int(cfg["auto_approve_min_virality"]) if rep else \
+            bar = int(per_source(cfg, "auto_approve_min_virality", m["channel"]))
+            ok = rep["virality_score"] >= bar if rep else \
                 float(plan.get("confidence", 0)) >= float(cfg["auto_approve_min_confidence"])
             status = "approved" if ok else "rejected"
             if not ok:
                 fields["error"] = (f"below autopilot bar ({rep['virality_score'] if rep else 'n/a'} < "
-                                   f"{cfg['auto_approve_min_virality']})" + (f" - {rep['summary'][:200]}" if rep else ""))
+                                   f"{bar})" + (f" - {rep['summary'][:200]}" if rep else ""))
         self.set_status(mid, status, **fields)
         log(f"#{mid} done ({p.get('_layout')}) virality {rep['virality_score'] if rep else '-'} -> {status}")
 

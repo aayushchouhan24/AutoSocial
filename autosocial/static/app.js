@@ -149,7 +149,7 @@ function renderLive() {
 }
 
 function updateStats(el, st, series) {
-  const thr = +SETTINGS.detect_threshold || 4;
+  const thr = srcThr(el.dataset.login);
   const hot = st.warm !== false && st.score >= thr;
   el.classList.toggle("hot", hot);
   $(".n-score", el).textContent = (st.score ?? 0).toFixed(1);
@@ -164,7 +164,8 @@ function updateStats(el, st, series) {
   else if (st.score != null) { (el._series ||= []).push([Date.now() / 1000 | 0, st.score, st.msgs_per_s]); if (el._series.length > 180) el._series.shift(); }
   draw($("canvas", el), el._series || [], thr);
 }
-function redrawCharts() { $$(".ch").forEach(el => draw($("canvas", el), el._series || [], +SETTINGS.detect_threshold || 4)); }
+const srcThr = login => +SETTINGS[`detect_threshold_${String(login).startsWith("yt-") ? "yt" : "twitch"}`] || +SETTINGS.detect_threshold || 5;
+function redrawCharts() { $$(".ch").forEach(el => draw($("canvas", el), el._series || [], srcThr(el.dataset.login))); }
 
 function draw(cv, series, thr) {
   const g = cv.getContext("2d"), W = cv.width, H = cv.height;
@@ -293,7 +294,7 @@ function autopilotHtml(ap) {
       <div class="row" style="justify-content:flex-end"><button class="btn sm outline" data-postnow="${m.id}">Post now</button></div></div>`).join("");
   return `<div class="card">
       <div class="card-head"><h2>Autopilot ${ap.on ? `<span class="badge ok">on</span>` : `<span class="badge">off</span>`}</h2>
-        <span class="muted sm">${ap.on ? `Clips scoring ${ap.min_score}+ are approved automatically. At each posting time the best clip from the last ${ap.max_age_h}h is posted.` : "Turn it on in Settings → Autopilot to post without approval."}</span></div>
+        <span class="muted sm">${ap.on ? `Clips scoring ${ap.min_score}+ (Twitch) or ${ap.min_score_yt}+ (YouTube) are approved automatically. At each posting time the best clip from the last ${ap.max_age_h}h is posted.` : "Turn it on in Settings → Autopilot to post without approval."}</span></div>
       <div class="card flush" style="margin:0">${slots}</div></div>
     <div class="day"><h2>Up next · ${ap.queue.length} queued, best first</h2><div class="card flush">${q || `<div class="post"><div></div><div class="muted">Queue is empty. New clips land here as they're approved.</div></div>`}</div></div>`;
 }
@@ -428,6 +429,22 @@ async function loadChannels() {
 }
 
 // ---------------------------------------------------------------- settings
+// Rejection rules: one row per rule, Twitch and YouTube side by side (keys <rule>_twitch / <rule>_yt)
+const RULES = [
+  ["detect_threshold", "1. Trigger score", "How big a chat/audio spike starts a clip. Lower = more clips, more noise."],
+  ["cooldown_sec", "2. Cooldown (seconds)", "Quiet time after a clip on the same channel."],
+  ["max_queue_wait_min", "3. Max queue wait (minutes)", "Clips still waiting after this are dropped as stale. Most drops happen here when the queue is busy."],
+  ["judge_min_confidence", "4. AI judge: keep if sure above", "0 to 1. The judge also drops clips it thinks aren't worth a short."],
+  ["critic_reject_below", "5. Critic: drop predicted flops below", "Virality score 0-100 after editing."],
+  ["auto_approve_min_virality", "6. Autopilot: post at score", "Clips scoring at least this are posted; the rest are dropped."],
+];
+const RULE_KEYS = new Set(RULES.flatMap(([k]) => [k, k + "_twitch", k + "_yt"]));
+function rulesGroup(values) {
+  const inp = k => `<input class="input" name="${k}" type="number" step="any" value="${esc(values[k])}">`;
+  return `<div class="sgroup"><div><h2>Rejection rules</h2><p>A clip is dropped at the first rule it fails, in this order. Twitch and YouTube creators have separate values. Speech in a language outside "Stream languages" is also dropped.</p></div>
+    <div><div class="rules"><div class="rh"></div><div class="rh">Twitch</div><div class="rh">YouTube</div>
+    ${RULES.map(([k, label, help]) => `<div><div class="label" style="margin:0">${label}</div><div class="help">${help}</div></div>${inp(k + "_twitch")}${inp(k + "_yt")}`).join("")}</div></div></div>`;
+}
 const SMETA = [
   ["What to watch", "Auto-discovery needs Twitch API keys. Manual channels are always watched.", [
     ["auto_categories", "Games to watch", "Exact Twitch names, comma separated. \"Name | 10\" = priority game, its top 10 always watched first"], ["auto_top_n", "Top streams per game", ""],
@@ -435,38 +452,37 @@ const SMETA = [
     ["max_recorders", "Max streams at once", "Limited by your internet and disk"], ["quality", "Recording quality", "Tried in order"],
     ["buffer_minutes", "Rolling buffer (minutes)", "Older footage is deleted"]]],
   ["Moment detection", "Every channel is compared to its own normal chat and audio level.", [
-    ["detect_threshold", "Trigger score", "Lower = more clips, more noise"], ["cooldown_sec", "Cooldown (seconds)", "Between clips on one channel"],
     ["chat_lag_sec", "Chat lag (seconds)", "How far chat trails the video"], ["pre_sec", "Seconds before peak", ""], ["post_sec", "Seconds after peak", ""]]],
   ["AI story scan", "Every few minutes the AI reads the biggest streams' transcript and chat to find story beats, first reactions and great lines that chat spikes miss.", [
     ["story_scan_enabled", "Story scan on", ""], ["story_scan_channels", "Streams scanned", "Biggest by viewers"],
     ["story_scan_minutes", "Every (minutes)", "Lower = more clips, more AI cost"], ["story_scan_min", "Min AI confidence", "0 to 1"],
     ["story_scan_window", "Seconds read per scan", ""]]],
   ["AI judge", "Decides what's worth a short and writes the first edit.", [
-    ["judge_min_confidence", "Keep if confidence above", "0 to 1"], ["claude_effort", "Effort", "low, medium or high (direct API models)"],
+    ["claude_effort", "Effort", "low, medium or high (direct API models)"],
     ["whisper_model", "Speech model (GPU)", ""], ["whisper_cpu_model", "Speech model (CPU fallback)", ""]]],
   ["Critic and editor agents", "The critic scores the finished short; the editor fixes what it flags and re-renders.", [
     ["critic_enabled", "Run critic and editor", ""], ["critic_rounds", "Max edit rounds", "Each round costs a few cents"],
-    ["critic_target", "Stop at score", "Good enough, stop editing"], ["critic_reject_below", "Auto-reject below", "Predicted flops never reach Review"]]],
+    ["critic_target", "Stop at score", "Good enough, stop editing"]]],
   ["Editing", "", [
     ["dead_air_cut", "Remove dead air", "Cuts silent, static gaps inside clips"], ["dead_air_min_sec", "Dead air longer than (s)", ""],
     ["render_fps", "Frame rate", ""], ["caption_font", "Caption font", "Any installed font"], ["caption_words_per_chunk", "Words per caption", ""],
     ["sfx_enabled", "Sound effects", ""]]],
   ["Autopilot", "Fully automatic: good clips are approved and posted at each account's posting times, best first.", [
-    ["auto_approve", "Autopilot on", "Off means every clip waits for you in Review"], ["auto_approve_min_virality", "Min virality score", "Clips below this wait in Review"],
+    ["auto_approve", "Autopilot on", "Off means every clip waits for you in Review"],
     ["max_clip_age_hours", "Max clip age (hours)", "Older clips are never auto-posted"],
     ["all_channels_min_score", "Post to all channels at score", "Clips this good go to every channel; others go to one"],
     ["auto_approve_min_confidence", "Min judge confidence", "Only used if the critic didn't run"]]],
 ];
 async function loadSettings() {
   const { values } = await api("/api/settings"); SETTINGS = values;
-  const used = new Set();
+  const used = new Set(RULE_KEYS);
   const field = ([k, label, help]) => {
     used.add(k); const v = values[k];
     if (typeof v === "boolean") return `<div class="sfield bool"><label class="switch"><input type="checkbox" name="${k}" ${v ? "checked" : ""}><span></span></label><div><div class="label" style="margin:0">${label}</div>${help ? `<div class="help">${help}</div>` : ""}</div></div>`;
     const list = Array.isArray(v);
     return `<div class="sfield"><label class="label">${label}</label><input class="input" name="${k}" ${typeof v === "number" ? 'type="number" step="any"' : ""} ${list ? "data-list" : ""} value="${esc(list ? v.join(", ") : v)}">${help ? `<div class="help">${help}</div>` : ""}</div>`;
   };
-  let html = SMETA.map(([t, d, fs]) => `<div class="sgroup"><div><h2>${t}</h2>${d ? `<p>${d}</p>` : ""}</div><div class="sfields">${fs.filter(f => f[0] in values).map(field).join("")}</div></div>`).join("");
+  let html = rulesGroup(values) + SMETA.map(([t, d, fs]) => `<div class="sgroup"><div><h2>${t}</h2>${d ? `<p>${d}</p>` : ""}</div><div class="sfields">${fs.filter(f => f[0] in values).map(field).join("")}</div></div>`).join("");
   const rest = Object.keys(values).filter(k => !used.has(k));
   if (rest.length) html += `<div class="sgroup"><div><h2>Other</h2></div><div class="sfields">${rest.map(k => field([k, k.replaceAll("_", " "), ""])).join("")}</div></div>`;
   $("#settings-form").innerHTML = html;

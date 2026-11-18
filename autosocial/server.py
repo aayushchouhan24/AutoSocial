@@ -286,7 +286,7 @@ def autopilot():
         r["thumb_url"] = (media_url(r["thumb_path"]) + f"?v={int(r['updated_at'] or 0)}") if r.get("thumb_path") else None
         r.pop("virality", None)
         r.pop("judge", None)
-    return {"on": bool(cfg["auto_approve"]), "min_score": cfg["auto_approve_min_virality"],
+    return {"on": bool(cfg["auto_approve"]), "min_score": cfg["auto_approve_min_virality_twitch"], "min_score_yt": cfg["auto_approve_min_virality_yt"],
             "max_age_h": cfg["max_clip_age_hours"],
             "accounts": [{"id": a["id"], "name": a["name"], "platform": a["platform"],
                           "next": publisher.next_slots(a, 3)} for a in accs],

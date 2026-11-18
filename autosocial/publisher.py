@@ -18,6 +18,7 @@ import httpx
 
 from . import db
 from .config import EXPORT_DIR, YT_CLIENT_SECRET
+from .config import per_source
 from .events import log, publish
 
 YT_SCOPES = ["https://www.googleapis.com/auth/youtube.upload",
@@ -302,12 +303,12 @@ def autopilot_promote(cfg):
     """Autopilot: clips waiting in Review that pass the quality bar are approved automatically."""
     if not cfg["auto_approve"]:
         return
-    for m in db.find("moments", {"status": "review"}, fields=["virality", "judge"]):
+    for m in db.find("moments", {"status": "review"}, fields=["virality", "judge", "channel"]):
         v = db.jl(m["virality"])
         j = db.jl(m["judge"], {})
         if j.get("ai") is False:
             continue                                   # AI never judged it: leave for a human
-        ok = v["virality_score"] >= int(cfg["auto_approve_min_virality"]) if v else \
+        ok = v["virality_score"] >= int(per_source(cfg, "auto_approve_min_virality", m["channel"])) if v else \
             float(j.get("confidence", 0)) >= float(cfg["auto_approve_min_confidence"])
         if ok:
             db.update_moment(m["id"], status="approved")

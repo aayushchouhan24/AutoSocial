@@ -143,6 +143,14 @@ class Recorder:
             rms = float(np.sqrt(np.mean(a * a)) + 1e-9)
             self.on_audio(self.login, time.time(), 20 * np.log10(rms))
         ff.wait(timeout=10)
+        if got_audio and not self._stop.is_set():       # a live stream dropped: say why
+            try:
+                sl.wait(timeout=5)
+            except Exception:
+                pass
+            ff_err = ff.stderr.read().decode("utf8", "ignore").strip().splitlines()[-2:] if ff.stderr else []
+            why = " | ".join(l.strip() for l in (sl_err[-2:] + ff_err) if l.strip())
+            log(f"[{self.login}] drop: source exit {sl.poll()}, ffmpeg exit {ff.poll()}: {why[-300:] or 'no message'}", "warn")
         if not got_audio:
             msg = " | ".join(l for l in sl_err if l.strip())
             if "confirm you" in msg and "not a bot" in msg:

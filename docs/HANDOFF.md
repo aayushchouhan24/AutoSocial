@@ -34,7 +34,7 @@ A 24/7 tool that watches Twitch and YouTube live streams (target: GTA VI, Englis
 ## Open items
 - **YouTube recording works (2026-11-18)** via cookies + Cloudflare WARP. AWS IPs get a bot check, and even with cookies YouTube refuses video to AWS IPs, so both are needed:
   - `data/youtube_cookies.txt` (chmod 600): cookies of a signed-in Google account. yt-dlp gets a per-process copy in `data/ytcookies/`. When they expire, YouTube cards show "Blocked by YouTube bot check": export fresh ones (incognito, then close the window) and replace the file.
-  - Cloudflare WARP (`warp-svc`, enabled at boot) in **proxy mode** on `127.0.0.1:40000`; only YouTube uses it via `YT_PROXY=socks5://127.0.0.1:40000` in `.env`. Never switch WARP to full-tunnel mode: it would reroute SSH and the whole server.
+  - Cloudflare WARP (`warp-svc`, enabled at boot) in **proxy mode** on `127.0.0.1:40000`; only YouTube uses it via `YT_PROXY=http://127.0.0.1:40000` in `.env`. Never switch WARP to full-tunnel mode: it would reroute SSH and the whole server.
   - Deno 2.9.8 at `/usr/local/bin/deno` and `yt-dlp-ejs` in the venv (yt-dlp's YouTube challenge solver).
   - YouTube recording uses yt-dlp (Twitch still uses streamlink).
 - Google sign-in works (the owner signed in 2026-11-18).
@@ -42,14 +42,26 @@ A 24/7 tool that watches Twitch and YouTube live streams (target: GTA VI, Englis
 - The old Mumbai cluster still has the weak `admin` password. Delete or pause it once the new one has run fine for a few days.
 - `/api/autopilot` was 3–4 s because of the latency. Re-check it after signing in; it should be fast now.
 
+## Rejection rules (2026-11-18)
+A clip is dropped at the first rule it fails. Each rule has a Twitch and a YouTube value (`<key>_twitch` / `<key>_yt`, read through `config.per_source`), edited in Settings → Rejection rules:
+1. `detect_threshold` live trigger score (YouTube sources with no chat use 0.7x of it)
+2. `cooldown_sec` between clips on one channel
+3. `max_queue_wait_min` stale clips are dismissed (Twitch 20, YouTube 45). In the 24h before this change 146 Twitch clips died here, more than any other rule: the pipeline queue is the real bottleneck.
+4. language not in `auto_languages`
+5. `judge_min_confidence` and the AI judge's keep/drop
+6. `critic_reject_below` predicted flop
+7. `auto_approve_min_virality` autopilot bar
+The old shared keys (`detect_threshold`, `judge_min_confidence`, ...) are only a fallback now.
+
 ## Settings and behaviour the owner asked for (keep)
 - **Content:** GTA VI only. Languages en and hi. YouTube creators are added manually and are prioritised.
+- **Facecam:** in the stacked layout the top panel is cropped around the detected face (`fcx/fcy/fw/fh` in the channel's facecam), not just the centre of the webcam box.
 - **Captions:** Hinglish (no Devanagari), captions only (no hook/info text or white boxes), never covering faces.
 - **Clips:** kept raw and continuous (no cuts).
 - **Posting:**
   - fully automatic; the autopilot bar is 46 (post scores above 45)
   - each clip goes to one social account, except clips scoring 75+, which go to every account
-  - YouTube slots every 30 min
+  - YouTube slots every 30 min; Instagram (technoaayush24) 11 slots a day, every 90 min 08:00-23:00 IST (stored in UTC: 02:30 ... 17:30)
   - video files are deleted after upload
 - **Panel:** the "View" page lists waiting clips, with "post to" buttons for any account.
 
