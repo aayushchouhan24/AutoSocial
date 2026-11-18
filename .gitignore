@@ -1,0 +1,32 @@
+# secrets
+.env
+*.env
+!.env.example
+youtube_cookies.txt
+*client_secret*.json
+atlas-credentials*
+
+# runtime data (recordings, clips, renders, old SQLite DB)
+data/
+
+# python
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# deploy bundles and backups
+*.tgz
+*.tar.gz
+*.bak
+
+# local tooling
+.claude/
+.impeccable/
+**/.impeccable/
+.vscode/
+.idea/
+graphify-out/
+*.log
+Thumbs.db
+.DS_Store

@@ -1,0 +1,554 @@
+// ---------------------------------------------------------------- helpers
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+async function api(path, opts = {}) {
+  const r = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts,
+    body: opts.body && typeof opts.body !== "string" ? JSON.stringify(opts.body) : opts.body });
+  if (!r.ok) {
+    let msg = await r.text();
+    try { msg = JSON.parse(msg).detail || msg; } catch { }
+    toast(String(msg).slice(0, 240), true); throw new Error(msg);
+  }
+  return r.json();
+}
+const ago = ts => { const s = Math.max(0, Date.now() / 1000 - ts); return s < 60 ? `${s | 0}s ago` : s < 3600 ? `${s / 60 | 0}m ago` : s < 86400 ? `${s / 3600 | 0}h ago` : `${s / 86400 | 0}d ago`; };
+const hm = ts => new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const dayLabel = ts => {
+  const d = new Date(ts * 1000), t = new Date(); t.setHours(0, 0, 0, 0);
+  const diff = Math.round((new Date(d).setHours(0, 0, 0, 0) - t) / 864e5);
+  return diff === 0 ? "Today" : diff === 1 ? "Tomorrow" : diff === -1 ? "Yesterday" : d.toLocaleDateString([], { weekday: "long", month: "short", day: "numeric" });
+};
+const localInput = ts => { const d = new Date(ts * 1000); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); };
+const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+function toast(msg, err = false) {
+  const d = document.createElement("div"); d.className = "toast" + (err ? " err" : ""); d.textContent = msg;
+  $("#toaster").appendChild(d); setTimeout(() => d.remove(), 4500);
+}
+const STATUS = {
+  detected: ["Detected", "secondary"], extracting: ["Cutting", "secondary"], transcribing: ["Transcribing", "secondary"],
+  judging: ["Judging", "secondary"], rendering: ["Rendering", "secondary"], critiquing: ["Critic", "secondary"], editing: ["Editing", "secondary"],
+  review: ["Needs review", "info"], approved: ["Approved", "ok"], scheduled: ["Scheduled", "ok"], posted: ["Posted", "ok"], posting: ["Posting", "secondary"],
+  rejected: ["Rejected", ""], dismissed: ["Dismissed", ""], failed: ["Failed", "bad"],
+};
+const badge = s => { const [l, c] = STATUS[s] || [s, ""]; return `<span class="badge ${c}">${esc(l)}</span>`; };
+const BAND = { flop: "bad", meh: "warn", solid: "info", viral: "ok" };
+const MOOD = { funny: "#eab308", epic: "#8b5cf6", fail: "#ef4444", wtf: "#3b82f6" };
+const PF = { youtube: "YT", instagram: "IG", export: "EX" };
+
+let STATE = { channels: [], accounts: [] }, SETTINGS = {}, MOMENTS = new Map(), PLAYERS = new Set(), PAGE = "live";
+
+// ---------------------------------------------------------------- theme + nav
+const setTheme = t => { document.documentElement.dataset.theme = t; try { localStorage.setItem("theme", t); } catch { } redrawCharts(); };
+setTheme((() => { try { return localStorage.getItem("theme"); } catch { return null; } })() || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"));
+$("#theme").onclick = () => setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+$("#menu").onclick = () => $("#sidebar").classList.toggle("open");
+
+const TITLES = {
+  live: ["Live", "Streams being recorded and scored in real time"],
+  review: ["View", "Every finished clip waiting to post. Post any of them to the account you pick."],
+  moments: ["Clips", "Every detected moment and where it is in the pipeline"],
+  schedule: ["Schedule", "Upcoming and past posts across your accounts"],
+  accounts: ["Accounts", "Where approved clips get posted"],
+  channels: ["Channels", "Twitch channels to watch"],
+  settings: ["Settings", "Detection, AI agents, editing and posting"],
+  logs: ["Logs", "What the system is doing"],
+  users: ["Users", "People who signed in with Google. Only users with access on can open the panel."],
+};
+function go(page) {
+  PAGE = page;
+  $$("#nav a").forEach(a => a.classList.toggle("active", a.dataset.page === page));
+  $$(".page").forEach(p => p.classList.toggle("active", p.id === "p-" + page));
+  $("#title").textContent = TITLES[page][0]; $("#subtitle").textContent = TITLES[page][1];
+  $("#sidebar").classList.remove("open");
+  try { history.replaceState(null, "", "#" + page); } catch { }
+  ({ review: loadReview, moments: loadMoments, schedule: loadSchedule, accounts: loadAccounts,
+     channels: loadChannels, settings: loadSettings, logs: loadLogs, users: loadUsers, live: renderLive }[page] || (() => { }))();
+}
+$$("#nav a").forEach(a => a.onclick = () => go(a.dataset.page));
+
+// ---------------------------------------------------------------- live
+function renderHealth() {
+  const s = STATE;
+  const rec = s.channels.filter(c => c.rec_state === "live").length;
+  $("#health").innerHTML = `
+    <div><span class="dot ${s.chat ? "ok" : "warn"}"></span>Twitch chat ${s.chat ? "connected" : "offline"}</div>
+    <div><span class="dot ${s.helix ? "ok" : "warn"}"></span>Twitch API ${s.helix ? "on" : "off"}</div>
+    <div><span class="dot ${rec ? "live" : ""}"></span>${rec} recording · queue ${s.queue ?? 0}</div>`;
+  $("#c-live").textContent = rec || "";
+  const c = s.counts || {};
+  $("#c-review").textContent = c.review || "";
+  $("#c-sched").textContent = c.scheduled || "";
+}
+
+function renderStats() {
+  const c = STATE.counts || {}, s = STATE;
+  const processing = ["detected", "extracting", "transcribing", "judging", "rendering", "critiquing", "editing"].reduce((n, k) => n + (c[k] || 0), 0);
+  const items = [
+    ["Watching", s.channels.filter(x => x.watching).length], ["Recording", s.channels.filter(x => x.rec_state === "live").length],
+    ["Processing", processing], ["Needs review", c.review || 0], ["Scheduled", c.scheduled || 0], ["Posted", c.posted || 0]];
+  $("#stats").innerHTML = items.map(([k, v]) => `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div></div>`).join("");
+}
+
+function renderLive() {
+  renderStats();
+  const grid = $("#live-grid");
+  const chans = STATE.channels.filter(c => c.watching);
+  if (!chans.length) {
+    grid.innerHTML = `<div class="empty"><b>Nothing is being watched</b>Add channels, or set Twitch API keys to auto-watch the top streams of your games (Settings).</div>`;
+    return;
+  }
+  grid.querySelector(".empty")?.remove();
+  const keep = new Set(chans.map(c => c.login));
+  $$(".ch", grid).forEach(el => { if (!keep.has(el.dataset.login)) el.remove(); });
+  for (const c of chans) {
+    let el = grid.querySelector(`.ch[data-login="${c.login}"]`);
+    if (!el) {
+      el = document.createElement("div"); el.className = "ch"; el.dataset.login = c.login;
+      const yt = !!(c.url && /youtu/.test(c.url));
+      el.innerHTML = `<div class="ch-top"><span class="dot"></span><span class="ch-name" title="${esc(c.login)}">${esc(c.login)}</span><span class="badge src"></span><span class="ch-meta"></span>
+          <button class="btn ghost icon sm stop" title="Stop watching this channel" aria-label="Stop watching"><svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
+        <div class="ch-title"></div><canvas width="600" height="128"></canvas>
+        <div class="ch-nums"><div>Score<b class="n-score">0</b></div><div>Chatters / 6s<b class="n-chat">0</b></div><div>Audio<b class="n-loud">-</b></div></div>
+        <div class="mood"></div>
+        <div class="legend">${Object.entries(MOOD).map(([k, v]) => `<span><i style="background:${v}"></i>${k}</span>`).join("")}<span class="parts"></span></div>
+        <div class="err"></div>
+        <div class="ch-actions">
+          <button class="btn sm" data-clip="30">Clip 30s</button><button class="btn sm outline" data-clip="60">60s</button><button class="btn sm outline" data-clip="120">2m</button>
+          ${yt ? "" : `<button class="btn sm ghost watch">Watch</button>`}
+          <a class="btn sm ghost" target="_blank" rel="noopener" href="${yt ? esc(c.url) : `https://twitch.tv/${esc(c.login)}`}">Open</a>
+        </div><div class="pl"></div>`;
+      $(".stop", el).onclick = async () => {
+        if (!confirm(`Stop watching ${c.login}?`)) return;
+        await api(`/api/channels/${c.login}`, { method: "DELETE" });
+        toast(`Stopped watching ${c.login}`); el.remove(); refreshState();
+      };
+      $$("[data-clip]", el).forEach(b => b.onclick = async () => {
+        const r = await api(`/api/channels/${c.login}/clip?seconds=${b.dataset.clip}`, { method: "POST" });
+        toast(`Clipping last ${b.dataset.clip}s of ${c.login} (#${r.id})`);
+      });
+      if ($(".watch", el)) $(".watch", el).onclick = () => {
+        const pl = $(".pl", el);
+        if (PLAYERS.has(c.login)) { PLAYERS.delete(c.login); pl.innerHTML = ""; $(".watch", el).textContent = "Watch"; }
+        else { PLAYERS.add(c.login); $(".watch", el).textContent = "Hide";
+          pl.innerHTML = `<iframe class="player" allowfullscreen src="https://player.twitch.tv/?channel=${encodeURIComponent(c.login)}&parent=${location.hostname}&muted=true"></iframe>`; }
+      };
+      grid.appendChild(el);
+    }
+    $(".dot", el).className = "dot " + (c.rec_state === "live" ? "live" : c.rec_state === "error" ? "warn" : "");
+    $(".src", el).textContent = c.source === "auto" ? "auto" : "manual";
+    $(".ch-meta", el).textContent = c.url
+      ? (c.rec_state === "live"
+        ? `YouTube · ${c.chat_count ? `${c.chat_count.toLocaleString()} chat msgs` : `chat ${c.chat_mode === "api" ? "via API" : "connecting"}`}`
+        : `YouTube · ${c.rec_state === "error" ? "error" : "offline"}`)
+      : c.viewers != null ? `${c.viewers.toLocaleString()} watching` : c.rec_state;
+    $(".ch-title", el).textContent = [c.game, c.title].filter(Boolean).join(" · ");
+    $(".err", el).textContent = c.rec_state === "error" ? c.rec_error : "";
+    updateStats(el, c.stats || {}, c.series || null);
+  }
+}
+
+function updateStats(el, st, series) {
+  const thr = +SETTINGS.detect_threshold || 4;
+  const hot = st.warm !== false && st.score >= thr;
+  el.classList.toggle("hot", hot);
+  $(".n-score", el).textContent = (st.score ?? 0).toFixed(1);
+  $(".n-chat", el).textContent = st.chatters ?? 0;
+  $(".n-loud", el).textContent = st.loud != null ? `${st.loud} dB` : "-";
+  const p = st.parts || {};
+  $(".parts", el).textContent = st.warm === false ? "learning this chat's baseline" :
+    Object.entries(p).filter(([, v]) => v > 0).map(([k, v]) => `${k.replace("_", " ")} ${v}`).join(" · ");
+  const mood = st.mood || {};
+  $(".mood", el).innerHTML = Object.keys(MOOD).map(k => `<i style="width:${(mood[k] || 0) * 100}%;background:${MOOD[k]}"></i>`).join("");
+  if (series) el._series = series.slice();
+  else if (st.score != null) { (el._series ||= []).push([Date.now() / 1000 | 0, st.score, st.msgs_per_s]); if (el._series.length > 180) el._series.shift(); }
+  draw($("canvas", el), el._series || [], thr);
+}
+function redrawCharts() { $$(".ch").forEach(el => draw($("canvas", el), el._series || [], +SETTINGS.detect_threshold || 4)); }
+
+function draw(cv, series, thr) {
+  const g = cv.getContext("2d"), W = cv.width, H = cv.height;
+  g.clearRect(0, 0, W, H);
+  const fg = cssVar("--chart-1"), soft = cssVar("--chart-2"), red = cssVar("--chart-3");
+  g.strokeStyle = cssVar("--border"); g.lineWidth = 1;
+  [0.25, 0.5, 0.75].forEach(f => { g.beginPath(); g.moveTo(0, H * f); g.lineTo(W, H * f); g.stroke(); });
+  if (series.length < 2) return;
+  const n = 180, maxS = Math.max(thr * 1.4, ...series.map(s => s[1])), maxM = Math.max(1, ...series.map(s => s[2]));
+  const x = i => W - (series.length - 1 - i) * (W / (n - 1));
+  g.beginPath(); g.moveTo(x(0), H);
+  series.forEach((s, i) => g.lineTo(x(i), H - (s[2] / maxM) * H * 0.85));
+  g.lineTo(x(series.length - 1), H); g.closePath(); g.fillStyle = soft; g.globalAlpha = 0.35; g.fill(); g.globalAlpha = 1;
+  const ty = H - (thr / maxS) * H;
+  g.setLineDash([4, 4]); g.strokeStyle = red; g.lineWidth = 1.5; g.beginPath(); g.moveTo(0, ty); g.lineTo(W, ty); g.stroke(); g.setLineDash([]);
+  g.beginPath(); series.forEach((s, i) => { const y = H - (Math.max(0, s[1]) / maxS) * H; i ? g.lineTo(x(i), y) : g.moveTo(x(i), y); });
+  g.strokeStyle = fg; g.lineWidth = 2.5; g.lineJoin = "round"; g.stroke();
+}
+
+function renderFeed() {
+  const items = [...MOMENTS.values()].sort((a, b) => b.id - a.id).slice(0, 40);
+  $("#feed").innerHTML = items.map(m => `<div class="feed-item">
+      ${m.thumb_url ? `<img class="thumb" src="${m.thumb_url}" alt="">` : `<div class="thumb"></div>`}
+      <div style="min-width:0;flex:1"><div class="row" style="gap:6px"><span class="t">${esc(m.channel)}</span>${badge(m.status)}</div>
+      <div class="s truncate">${esc(m.title || m.judge?.reason || m.category_guess || "")}</div>
+      <div class="s">${m.virality ? `viral ${m.virality.virality_score} · ` : ""}${m.trigger} · ${ago(m.created_at)}</div></div></div>`).join("")
+    || `<div class="empty"><b>No clips yet</b>Moments show up here the second they are detected.</div>`;
+}
+
+// ---------------------------------------------------------------- view (waiting clips)
+let VFILTER = "waiting";
+async function loadReview() {
+  const [rows, accs] = await Promise.all([api("/api/moments?status=approved,scheduled,review,rejected&limit=120"), api("/api/accounts")]);
+  const social = accs.accounts.filter(a => a.platform !== "export");
+  rows.forEach(m => MOMENTS.set(m.id, m));
+  const has = rows.filter(m => m.video_url);
+  const waiting = has.filter(m => ["approved", "scheduled", "review"].includes(m.status) && !m.posted_to.some(p => p.status === "posted" && social.some(a => a.id === p.account_id)));
+  const below = has.filter(m => m.status === "rejected");
+  const list = VFILTER === "waiting" ? waiting : VFILTER === "below" ? below : has;
+  $("#review-list").innerHTML = `
+    <div class="toolbar"><div class="seg" id="vfilter">
+      <button data-v="waiting" class="${VFILTER === "waiting" ? "on" : ""}">Waiting to post (${waiting.length})</button>
+      <button data-v="below" class="${VFILTER === "below" ? "on" : ""}">Below the bar (${below.length})</button>
+      <button data-v="all" class="${VFILTER === "all" ? "on" : ""}">All with video (${has.length})</button></div>
+      <span class="muted sm">Autopilot posts the best waiting clip at each posting time. Pick any clip and post it yourself to the account you want.</span></div>
+    ${list.length ? `<div class="view-grid">${list.map(m => viewCard(m, social)).join("")}</div>`
+      : `<div class="empty"><b>${VFILTER === "below" ? "No below-bar clips" : "Nothing waiting"}</b>${VFILTER === "below" ? "Clips that scored under the autopilot bar stay here for 6 hours." : "New clips appear here as soon as they're edited."}</div>`}`;
+  $$("#vfilter button").forEach(b => b.onclick = () => { VFILTER = b.dataset.v; loadReview(); });
+  $$("[data-postto]").forEach(b => b.onclick = async () => {
+    const acc = social.find(a => a.id === +b.dataset.acc);
+    if (!confirm(`Post this clip to ${acc.name} now?`)) return;
+    b.disabled = true; b.textContent = "Posting...";
+    try { await api(`/api/moments/${b.dataset.postto}/post_to/${b.dataset.acc}`, { method: "POST" }); toast(`Posting to ${acc.name}.`); }
+    finally { loadReview(); }
+  });
+  $$("[data-remove]").forEach(b => b.onclick = async () => { await api(`/api/moments/${b.dataset.remove}/reject`, { method: "POST" }); toast("Removed."); loadReview(); });
+  $$("[data-details]").forEach(b => b.onclick = () => { const d = $("#vd-" + b.dataset.details); d.hidden = !d.hidden; });
+}
+
+function viewCard(m, social) {
+  const v = m.virality, j = m.judge || {};
+  const score = v ? v.virality_score : null;
+  const done = new Set(m.posted_to.map(p => p.account_id));
+  const where = m.posted_to.filter(p => social.some(a => a.id === p.account_id))
+    .map(p => p.url && p.url.startsWith("http") ? `<a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.name)}</a>` : `${esc(p.name)} (${p.status})`).join(", ");
+  const status = m.status === "rejected" ? `<span class="badge warn">below bar</span>` : m.status === "scheduled" ? `<span class="badge info">posting</span>` : `<span class="badge ok">waiting</span>`;
+  return `<div class="card vcard">
+    <video src="${m.video_url}" controls preload="metadata" poster="${m.thumb_url || ""}"></video>
+    <div class="vbody">
+      <div class="row" style="gap:6px;justify-content:space-between">
+        <span class="row" style="gap:6px">${score != null ? `<span class="badge ${BAND[v.band]}">${score}</span>` : ""}${status}</span>
+        <span class="muted xs">${esc(m.channel)} · ${ago(m.created_at)}</span></div>
+      <div class="vtitle">${esc(m.title || j.hook || "Untitled")}</div>
+      ${where ? `<div class="muted xs">Posted: ${where}</div>` : ""}
+      <div class="vpost">${social.map(a => `<button class="btn sm ${done.has(a.id) ? "ghost" : "outline"}" data-postto="${m.id}" data-acc="${a.id}" ${done.has(a.id) ? "disabled" : ""}>${done.has(a.id) ? "Posted: " : "Post to "}${esc(a.name)}</button>`).join("")}</div>
+      <div class="row" style="gap:6px">
+        <button class="btn sm ghost" data-details="${m.id}">Why this score</button>
+        <button class="btn sm ghost" data-remove="${m.id}">Remove</button></div>
+      <div id="vd-${m.id}" hidden>${viralPanel(v)}</div>
+    </div></div>`;
+}
+
+function viralPanel(v) {
+  if (!v) return `<div class="vpanel muted">No virality report for this clip yet. Use AI improve to score it.</div>`;
+  const bars = Object.entries(v.scores || {}).map(([k, x]) => `<div class="vb"><span>${k.replace("_2s", " (2s)").replace("_", " ")}</span><i><b class="${x < 50 ? "low" : x < 70 ? "mid" : ""}" style="width:${x}%"></b></i><em>${x}</em></div>`).join("");
+  const issues = (v.issues || []).slice(0, 4).map(i => `<li class="${i.severity}"><b>${esc(i.area.replace("_", " "))}</b>${i.at != null ? ` <span class="muted">${(+i.at).toFixed(1)}s</span>` : ""} ${esc(i.problem)}<span class="fix">${esc(i.fix)}</span></li>`).join("");
+  const hs = v.heuristics?.hookscore;
+  return `<div class="vpanel">
+    <div class="vtop"><span class="vnum">${v.virality_score}</span><span class="badge ${BAND[v.band]}">${v.band}</span><span class="muted">~${v.predicted_retention_pct}% watched</span></div>
+    <p class="muted" style="margin:8px 0 0">${esc(v.summary)}</p>
+    <div class="vbars">${bars}</div>
+    ${issues ? `<ul class="issues">${issues}</ul>` : ""}
+    <div class="rounds">${(v.history || []).map(h => `<span class="badge">round ${h.round + 1}: ${h.score}</span>`).join("")}</div>
+    <div class="muted xs" style="margin-top:8px">Hook lint ${hs ? `${hs.verdict}/100` : "-"} · Title lint ${v.heuristics?.title_score ?? "-"}/100${(v.heuristics?.slop || []).length ? ` · AI-sounding words: ${esc(v.heuristics.slop.join(", "))}` : ""}</div>
+  </div>`;
+}
+
+// ---------------------------------------------------------------- clips table
+let MFILTER = "";
+$$("#moment-filter button").forEach(b => b.onclick = () => { MFILTER = b.dataset.v; $$("#moment-filter button").forEach(x => x.classList.toggle("on", x === b)); loadMoments(); });
+async function loadMoments() {
+  const rows = await api("/api/moments" + (MFILTER ? `?status=${MFILTER}` : ""));
+  $("#moments-body").innerHTML = rows.map(m => {
+    const j = m.judge || {}, v = m.virality;
+    const act = m.status === "failed" ? `<button class="btn sm outline" data-a="retry" data-id="${m.id}">Retry</button>`
+      : m.status === "rejected" ? `<button class="btn sm outline" data-a="force" data-id="${m.id}">Render anyway</button>`
+      : m.video_url ? `<a class="btn sm ghost" target="_blank" href="${m.video_url}">Watch</a>` : "";
+    return `<tr><td style="max-width:340px"><div class="truncate" title="${esc(m.error || j.reason || "")}"><b>#${m.id}</b> ${esc(m.title || m.error || j.reason || "Processing...")}</div></td>
+      <td>${esc(m.channel)}</td><td class="muted">${m.trigger}</td><td>${esc(j.category || m.category_guess || "")}</td>
+      <td class="num">${v ? `<span class="badge ${BAND[v.band]}">${v.virality_score}</span>` : ""}</td>
+      <td>${badge(m.status)}</td><td class="muted">${ago(m.created_at)}</td><td class="num">${act}</td></tr>`;
+  }).join("") || `<tr><td colspan="8" class="muted" style="text-align:center;padding:30px">No clips here.</td></tr>`;
+  $$("#moments-body [data-a]").forEach(b => b.onclick = async () => { await api(`/api/moments/${b.dataset.id}/${b.dataset.a}`, { method: "POST" }); toast("Queued."); loadMoments(); });
+}
+
+// ---------------------------------------------------------------- schedule
+function autopilotHtml(ap) {
+  const slots = ap.accounts.map(a => `<div class="acc"><div class="pf">${PF[a.platform]}</div>
+      <div style="min-width:0"><div style="font-weight:500">${esc(a.name)}</div><div class="muted sm">${a.next.length ? "Next posts at " + a.next.map(t => `${dayLabel(t) === "Today" ? "" : dayLabel(t) + " "}${hm(t)}`).join(", ") : "Posts as soon as a clip is ready"}</div></div>
+      <span class="badge ok">on</span></div>`).join("") || `<div class="acc"><div></div><div class="muted">No posting accounts enabled. Connect one in Accounts.</div></div>`;
+  const q = ap.queue.map((m, i) => `<div class="post">
+      ${m.thumb_url ? `<img class="thumb" src="${m.thumb_url}" alt="">` : `<div class="thumb"></div>`}
+      <div style="min-width:0"><div class="t">${i === 0 ? `<span class="badge solid">Next</span> ` : ""}${esc(m.title || "#" + m.id)}</div>
+        <div class="muted sm">${esc(m.channel)} · ${ago(m.created_at)}</div></div>
+      <span class="badge ${m.rank >= 80 ? "ok" : m.rank >= 60 ? "info" : "warn"}">score ${m.rank}</span><span></span>
+      <div class="row" style="justify-content:flex-end"><button class="btn sm outline" data-postnow="${m.id}">Post now</button></div></div>`).join("");
+  return `<div class="card">
+      <div class="card-head"><h2>Autopilot ${ap.on ? `<span class="badge ok">on</span>` : `<span class="badge">off</span>`}</h2>
+        <span class="muted sm">${ap.on ? `Clips scoring ${ap.min_score}+ are approved automatically. At each posting time the best clip from the last ${ap.max_age_h}h is posted.` : "Turn it on in Settings → Autopilot to post without approval."}</span></div>
+      <div class="card flush" style="margin:0">${slots}</div></div>
+    <div class="day"><h2>Up next · ${ap.queue.length} queued, best first</h2><div class="card flush">${q || `<div class="post"><div></div><div class="muted">Queue is empty. New clips land here as they're approved.</div></div>`}</div></div>`;
+}
+
+async function loadSchedule() {
+  const [rows, ap] = await Promise.all([api("/api/posts"), api("/api/autopilot")]);
+  const head = autopilotHtml(ap);
+  const bindQ = () => $$("[data-postnow]").forEach(b => b.onclick = async () => { b.disabled = true; await api(`/api/moments/${b.dataset.postnow}/post_now`, { method: "POST" }); toast("Posting now."); loadSchedule(); });
+  if (!rows.length) { $("#schedule").innerHTML = head + `<div class="empty"><b>No posts yet</b>Posted clips show up here.</div>`; bindQ(); return; }
+  const upcoming = rows.filter(p => p.status === "scheduled" || p.status === "posting").sort((a, b) => a.scheduled_at - b.scheduled_at);
+  const past = rows.filter(p => !(p.status === "scheduled" || p.status === "posting"));
+  const group = list => { const g = new Map(); list.forEach(p => { const k = dayLabel(p.scheduled_at); g.set(k, [...(g.get(k) || []), p]); }); return g; };
+  const row = p => `<div class="post">
+      ${p.thumb_url ? `<img class="thumb" src="${p.thumb_url}" alt="">` : `<div class="thumb"></div>`}
+      <div style="min-width:0"><div class="t">${esc(p.title || "Untitled")}</div><div class="muted sm">${esc(p.channel)} · <span class="badge">${PF[p.platform] || p.platform} ${esc(p.account_name || "")}</span></div>
+        ${p.status === "failed" && p.error ? `<div class="sm" style="color:var(--destructive)">${esc(p.error.slice(0, 160))}</div>` : ""}</div>
+      ${p.status === "scheduled" ? `<input class="input" type="datetime-local" data-time="${p.id}" value="${localInput(p.scheduled_at)}">` : `<span class="muted sm">${hm(p.posted_at || p.scheduled_at)}</span>`}
+      ${badge(p.status)}
+      <div class="row" style="gap:6px;justify-content:flex-end">
+        ${p.status === "scheduled" ? `<button class="btn sm outline" data-now="${p.id}">Post now</button><button class="btn sm ghost" data-cancel="${p.id}">Cancel</button>` : ""}
+        ${p.status === "failed" ? `<button class="btn sm outline" data-now="${p.id}">Retry</button>` : ""}
+        ${p.url && p.url.startsWith("http") ? `<a class="btn sm ghost" target="_blank" rel="noopener" href="${esc(p.url)}">View</a>` : ""}
+      </div></div>`;
+  const section = (title, g) => [...g].map(([day, ps]) => `<div class="day"><h2>${title ? title + " · " : ""}${day}</h2><div class="card flush">${ps.map(row).join("")}</div></div>`).join("");
+  $("#schedule").innerHTML = head + (upcoming.length ? `<h2 style="margin:24px 0 10px">Posting</h2>` + section("", group(upcoming)) : "")
+    + (past.length ? `<h2 style="margin:24px 0 10px">History</h2>` + section("", group(past)) : "");
+  bindQ();
+  $$("[data-time]").forEach(i => i.onchange = async () => { await api(`/api/posts/${i.dataset.time}`, { method: "PATCH", body: { scheduled_at: new Date(i.value).getTime() / 1000 } }); toast("Rescheduled."); });
+  $$("[data-now]").forEach(b => b.onclick = async () => { b.disabled = true; toast("Posting..."); await api(`/api/posts/${b.dataset.now}/now`, { method: "POST" }); loadSchedule(); });
+  $$("[data-cancel]").forEach(b => b.onclick = async () => { await api(`/api/posts/${b.dataset.cancel}/cancel`, { method: "POST" }); loadSchedule(); });
+}
+
+// ---------------------------------------------------------------- accounts
+async function loadAccounts() {
+  const { accounts, youtube_client } = await api("/api/accounts");
+  const list = accounts.map(a => `<div class="acc">
+      <div class="pf">${PF[a.platform]}</div>
+      <div style="min-width:0"><div class="truncate" style="font-weight:500">${esc(a.name || a.platform)}</div>
+        <div class="muted sm">${a.platform === "export" ? "Saves mp4 + caption to data/export for manual posting" : `${a.platform} · ${a.slots.length} posts a day`}</div></div>
+      <div class="controls">
+        ${a.platform !== "export" ? `<input class="input" style="width:230px" data-slots="${a.id}" value="${esc(a.slots.join(", "))}" title="Daily posting times, 24h" placeholder="10:00, 19:00">` : ""}
+        ${a.platform === "youtube" ? `<select class="input" data-priv="${a.id}">${["public", "unlisted", "private"].map(p => `<option ${a.privacy === p ? "selected" : ""}>${p}</option>`).join("")}</select>` : ""}
+        <label class="switch" title="Post to this account"><input type="checkbox" data-en="${a.id}" ${a.enabled ? "checked" : ""}><span></span></label>
+        ${a.platform !== "export" ? `<button class="btn sm ghost" data-rm="${a.id}">Remove</button>` : ""}
+      </div></div>`).join("");
+  $("#accounts").innerHTML = `
+    <div class="connectors">
+      <div class="card connector">
+        <div class="row"><div class="pf">YT</div><h2>YouTube Shorts</h2></div>
+        <ol>
+          <li>In Google Cloud, create a project and enable <b>YouTube Data API v3</b>.</li>
+          <li>OAuth consent screen: External, add your Google account as a test user.</li>
+          <li>Credentials → OAuth client ID → <b>Desktop app</b> → download the JSON.</li>
+          <li>${youtube_client ? "Client file uploaded. Click connect and sign in." : "Upload that JSON here, then connect."}</li>
+        </ol>
+        <div class="foot">
+          ${youtube_client ? "" : `<input class="input" type="file" accept=".json,application/json" id="yt-file">`}
+          <button class="btn" id="yt-connect" ${youtube_client ? "" : "disabled"}>Connect a YouTube channel</button>
+          <span class="muted xs">Opens Google sign-in in your browser. Connect as many channels as you like.</span>
+        </div>
+      </div>
+      <div class="card connector">
+        <div class="row"><div class="pf">IG</div><h2>Instagram Reels</h2></div>
+        <ol>
+          <li>Switch your Instagram to a <b>Professional</b> (Creator or Business) account.</li>
+          <li>At developers.facebook.com create an app with the <b>Instagram API</b> product.</li>
+          <li>Add your account, then generate an access token with <b>instagram_business_content_publish</b>.</li>
+          <li>Paste the token here. Facebook-Login page tokens work too.</li>
+        </ol>
+        <div class="foot">
+          <input class="input" id="ig-token" type="password" placeholder="Instagram access token" autocomplete="off">
+          <input class="input" id="ig-id" placeholder="Instagram account ID (only for tokens starting with EAA)" autocomplete="off">
+          <button class="btn" id="ig-connect">Connect Instagram</button>
+        </div>
+      </div>
+      <div class="card connector">
+        <div class="row"><div class="pf">EX</div><h2>Export folder</h2></div>
+        <ol><li>Every approved clip is also saved as <b>short.mp4</b> + <b>caption.txt</b> in <code>data/export/</code>.</li>
+          <li>Use it for TikTok or anything without an API, or turn it off below.</li></ol>
+      </div>
+    </div>
+    <div class="card-head"><h2>Connected accounts</h2><span class="muted sm">Approved clips take the next free daily time slot on each enabled account.</span></div>
+    <div class="card flush">${list}</div>`;
+  $("#yt-file")?.addEventListener("change", async e => {
+    const f = e.target.files[0]; if (!f) return;
+    await api("/api/accounts/youtube/client", { method: "POST", body: { text: await f.text() } });
+    toast("Google client saved."); loadAccounts();
+  });
+  $("#yt-connect").onclick = async () => {
+    const b = $("#yt-connect"); b.disabled = true; b.textContent = "Waiting for Google sign-in...";
+    try { await api("/api/accounts/youtube/connect", { method: "POST" }); toast("YouTube channel connected."); }
+    finally { loadAccounts(); }
+  };
+  $("#ig-connect").onclick = async () => {
+    const t = $("#ig-token").value.trim(); if (!t) return toast("Paste a token first.", true);
+    const b = $("#ig-connect"); b.disabled = true; b.textContent = "Checking token...";
+    try { await api("/api/accounts/instagram/connect", { method: "POST", body: { token: t, ig_user_id: $("#ig-id").value.trim() || null } }); toast("Instagram connected."); }
+    finally { loadAccounts(); }
+  };
+  const patch = (id, body) => api(`/api/accounts/${id}`, { method: "PATCH", body });
+  $$("[data-slots]").forEach(i => i.onchange = async () => { await patch(i.dataset.slots, { slots: i.value.split(/[ ,]+/) }); toast("Posting times saved."); loadAccounts(); });
+  $$("[data-priv]").forEach(i => i.onchange = () => patch(i.dataset.priv, { privacy: i.value }));
+  $$("[data-en]").forEach(i => i.onchange = () => patch(i.dataset.en, { enabled: i.checked }));
+  $$("[data-rm]").forEach(b => b.onclick = async () => { if (!confirm("Remove this account? Its scheduled posts are cancelled.")) return; await api(`/api/accounts/${b.dataset.rm}`, { method: "DELETE" }); loadAccounts(); });
+}
+
+// ---------------------------------------------------------------- channels
+$("#add-channel").onsubmit = async e => {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  const r = await api("/api/channels", { method: "POST", body: { login: f.get("login"), priority: +f.get("priority") } });
+  toast(`Watching ${r.login}`); e.target.reset(); loadChannels();
+};
+async function loadChannels() {
+  const rows = await api("/api/channels");
+  $("#channels-body").innerHTML = rows.map(c => {
+    let fc = "Not detected yet";
+    try { const j = JSON.parse(c.facecam || "null"); fc = !j ? fc : j.hint ? `None (${j.hint})` : "Found"; } catch { }
+    return `<tr><td><b>${esc(c.login)}</b></td><td><span class="badge ${c.source === "auto" ? "secondary" : ""}">${c.source}</span></td>
+      <td><label class="switch"><input type="checkbox" data-on="${c.login}" ${c.enabled ? "checked" : ""}><span></span></label></td>
+      <td><input class="input" type="number" data-pr="${c.login}" value="${c.priority}" style="width:80px"></td>
+      <td><select class="input" data-lay="${c.login}">${["auto", "stacked", "blur", "center"].map(l => `<option ${c.layout === l ? "selected" : ""}>${l}</option>`).join("")}</select></td>
+      <td class="muted">${esc(fc)} <button class="btn sm ghost" data-fc="${c.login}">Re-detect</button></td>
+      <td class="num"><button class="btn sm ghost" data-del="${c.login}">Remove</button></td></tr>`;
+  }).join("") || `<tr><td colspan="7" class="muted" style="text-align:center;padding:30px">No channels yet.</td></tr>`;
+  const patch = (l, body) => api(`/api/channels/${l}`, { method: "PATCH", body });
+  $$("[data-on]").forEach(i => i.onchange = () => patch(i.dataset.on, { enabled: i.checked }));
+  $$("[data-pr]").forEach(i => i.onchange = () => patch(i.dataset.pr, { priority: +i.value }));
+  $$("[data-lay]").forEach(i => i.onchange = () => patch(i.dataset.lay, { layout: i.value }));
+  $$("[data-fc]").forEach(b => b.onclick = async () => { await patch(b.dataset.fc, { reset_facecam: true }); toast("Facecam is re-detected on the next clip."); loadChannels(); });
+  $$("[data-del]").forEach(b => b.onclick = async () => { await api(`/api/channels/${b.dataset.del}`, { method: "DELETE" }); loadChannels(); });
+}
+
+// ---------------------------------------------------------------- settings
+const SMETA = [
+  ["What to watch", "Auto-discovery needs Twitch API keys. Manual channels are always watched.", [
+    ["auto_categories", "Games to watch", "Exact Twitch names, comma separated. \"Name | 10\" = priority game, its top 10 always watched first"], ["auto_top_n", "Top streams per game", ""],
+    ["auto_languages", "Stream languages", "Two-letter codes, comma separated (en, hi). Empty for any."], ["auto_min_viewers", "Minimum viewers", ""],
+    ["max_recorders", "Max streams at once", "Limited by your internet and disk"], ["quality", "Recording quality", "Tried in order"],
+    ["buffer_minutes", "Rolling buffer (minutes)", "Older footage is deleted"]]],
+  ["Moment detection", "Every channel is compared to its own normal chat and audio level.", [
+    ["detect_threshold", "Trigger score", "Lower = more clips, more noise"], ["cooldown_sec", "Cooldown (seconds)", "Between clips on one channel"],
+    ["chat_lag_sec", "Chat lag (seconds)", "How far chat trails the video"], ["pre_sec", "Seconds before peak", ""], ["post_sec", "Seconds after peak", ""]]],
+  ["AI story scan", "Every few minutes the AI reads the biggest streams' transcript and chat to find story beats, first reactions and great lines that chat spikes miss.", [
+    ["story_scan_enabled", "Story scan on", ""], ["story_scan_channels", "Streams scanned", "Biggest by viewers"],
+    ["story_scan_minutes", "Every (minutes)", "Lower = more clips, more AI cost"], ["story_scan_min", "Min AI confidence", "0 to 1"],
+    ["story_scan_window", "Seconds read per scan", ""]]],
+  ["AI judge", "Decides what's worth a short and writes the first edit.", [
+    ["judge_min_confidence", "Keep if confidence above", "0 to 1"], ["claude_effort", "Effort", "low, medium or high (direct API models)"],
+    ["whisper_model", "Speech model (GPU)", ""], ["whisper_cpu_model", "Speech model (CPU fallback)", ""]]],
+  ["Critic and editor agents", "The critic scores the finished short; the editor fixes what it flags and re-renders.", [
+    ["critic_enabled", "Run critic and editor", ""], ["critic_rounds", "Max edit rounds", "Each round costs a few cents"],
+    ["critic_target", "Stop at score", "Good enough, stop editing"], ["critic_reject_below", "Auto-reject below", "Predicted flops never reach Review"]]],
+  ["Editing", "", [
+    ["dead_air_cut", "Remove dead air", "Cuts silent, static gaps inside clips"], ["dead_air_min_sec", "Dead air longer than (s)", ""],
+    ["render_fps", "Frame rate", ""], ["caption_font", "Caption font", "Any installed font"], ["caption_words_per_chunk", "Words per caption", ""],
+    ["sfx_enabled", "Sound effects", ""]]],
+  ["Autopilot", "Fully automatic: good clips are approved and posted at each account's posting times, best first.", [
+    ["auto_approve", "Autopilot on", "Off means every clip waits for you in Review"], ["auto_approve_min_virality", "Min virality score", "Clips below this wait in Review"],
+    ["max_clip_age_hours", "Max clip age (hours)", "Older clips are never auto-posted"],
+    ["all_channels_min_score", "Post to all channels at score", "Clips this good go to every channel; others go to one"],
+    ["auto_approve_min_confidence", "Min judge confidence", "Only used if the critic didn't run"]]],
+];
+async function loadSettings() {
+  const { values } = await api("/api/settings"); SETTINGS = values;
+  const used = new Set();
+  const field = ([k, label, help]) => {
+    used.add(k); const v = values[k];
+    if (typeof v === "boolean") return `<div class="sfield bool"><label class="switch"><input type="checkbox" name="${k}" ${v ? "checked" : ""}><span></span></label><div><div class="label" style="margin:0">${label}</div>${help ? `<div class="help">${help}</div>` : ""}</div></div>`;
+    const list = Array.isArray(v);
+    return `<div class="sfield"><label class="label">${label}</label><input class="input" name="${k}" ${typeof v === "number" ? 'type="number" step="any"' : ""} ${list ? "data-list" : ""} value="${esc(list ? v.join(", ") : v)}">${help ? `<div class="help">${help}</div>` : ""}</div>`;
+  };
+  let html = SMETA.map(([t, d, fs]) => `<div class="sgroup"><div><h2>${t}</h2>${d ? `<p>${d}</p>` : ""}</div><div class="sfields">${fs.filter(f => f[0] in values).map(field).join("")}</div></div>`).join("");
+  const rest = Object.keys(values).filter(k => !used.has(k));
+  if (rest.length) html += `<div class="sgroup"><div><h2>Other</h2></div><div class="sfields">${rest.map(k => field([k, k.replaceAll("_", " "), ""])).join("")}</div></div>`;
+  $("#settings-form").innerHTML = html;
+}
+$("#save-settings").onclick = async () => {
+  const out = {};
+  $$("#settings-form input").forEach(i => {
+    out[i.name] = i.type === "checkbox" ? i.checked : i.type === "number" ? +i.value
+      : i.hasAttribute("data-list") ? i.value.split(",").map(s => s.trim()).filter(Boolean) : i.value;
+  });
+  SETTINGS = await api("/api/settings", { method: "PUT", body: out });
+  toast("Settings saved.");
+};
+
+// ---------------------------------------------------------------- logs
+const logLine = l => `<div class="${l.level}"><time>${new Date(l.ts * 1000).toLocaleTimeString()}</time>${esc(l.msg)}</div>`;
+async function loadLogs() { $("#logs").innerHTML = (await api("/api/logs")).map(logLine).join(""); }
+
+// ---------------------------------------------------------------- realtime
+async function refreshState() { STATE = await api("/api/state"); renderHealth(); if (PAGE === "live") renderLive(); }
+function connect() {
+  const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
+  ws.onmessage = ev => {
+    const { type, data } = JSON.parse(ev.data);
+    if (type === "state") { Object.assign(STATE, data); renderHealth(); if (PAGE === "live") renderLive(); }
+    else if (type === "stats") {
+      for (const [login, st] of Object.entries(data)) { const el = $(`.ch[data-login="${login}"]`); if (el) updateStats(el, st, null); }
+    } else if (type === "recorder") {
+      const c = STATE.channels.find(c => c.login === data.login);
+      if (c) { c.rec_state = data.state; c.rec_error = data.error; renderHealth(); if (PAGE === "live") renderLive(); }
+    } else if (type === "moment") {
+      const prev = MOMENTS.get(data.id) || {}, m = { ...prev, ...data };
+      MOMENTS.set(m.id, m); renderFeed();
+      if (!prev.id && m.trigger !== "manual") toast(`New moment on ${m.channel}`);
+      if (m.status === "review" && prev.status !== "review") { toast(`Ready to review: ${m.title || "#" + m.id}`); if (PAGE === "review") loadReview(); }
+      if (PAGE === "moments") loadMoments();
+      clearTimeout(window._st); window._st = setTimeout(refreshState, 800);
+    } else if (type === "posts") { if (PAGE === "schedule") loadSchedule(); }
+    else if (type === "log") { if (PAGE === "logs") $("#logs").insertAdjacentHTML("afterbegin", logLine({ ...data, ts: Date.now() / 1000 })); }
+  };
+  ws.onclose = () => setTimeout(connect, 2000);
+}
+
+// ---------------------------------------------------------------- users (Google login access)
+let ME = {};
+async function loadMe() {
+  ME = await api("/api/me");
+  $("#nav-users").hidden = !(ME.auth && ME.isAdmin);
+  if (ME.auth && ME.email) {
+    $("#me").hidden = false;
+    $("#me").innerHTML = `${ME.picture ? `<img src="${esc(ME.picture)}" alt="" referrerpolicy="no-referrer">` : `<div class="avatar">${esc((ME.name || ME.email)[0].toUpperCase())}</div>`}
+      <div class="who"><div class="truncate" style="font-weight:500">${esc(ME.name || ME.email)}</div>
+      <div class="truncate muted xs" title="${esc(ME.email)}">${esc(ME.email)}</div></div>
+      <a class="btn ghost icon sm" href="/auth/logout" title="Sign out" aria-label="Sign out"><svg viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg></a>`;
+  }
+}
+async function loadUsers() {
+  const users = await api("/api/users");
+  $("#users").innerHTML = !users.length ? `<div class="empty"><b>No users yet</b>People appear here after they sign in with Google.</div>` :
+    `<div class="card flush">${users.map(u => `<div class="acc">
+      ${u.picture ? `<img class="uimg" src="${esc(u.picture)}" alt="" referrerpolicy="no-referrer">` : `<div class="pf">${esc((u.name || u.email)[0].toUpperCase())}</div>`}
+      <div style="min-width:0"><div class="truncate" style="font-weight:500">${esc(u.name || u.email)}
+          ${u.isAdmin ? `<span class="badge info">Admin</span>` : ""} ${u.hasAccess ? `<span class="badge ok">Access</span>` : `<span class="badge">No access</span>`}</div>
+        <div class="muted sm truncate">${esc(u.email)} · last sign-in ${u.last_login ? ago(u.last_login) : "never"}</div></div>
+      <div class="controls">
+        <label class="sm muted" style="display:flex;gap:8px;align-items:center">Access
+          <span class="switch"><input type="checkbox" data-uacc="${u.id}" ${u.hasAccess ? "checked" : ""} ${u.email === ME.email ? "disabled" : ""}><span></span></span></label>
+        <label class="sm muted" style="display:flex;gap:8px;align-items:center">Admin
+          <span class="switch"><input type="checkbox" data-uadm="${u.id}" ${u.isAdmin ? "checked" : ""} ${u.email === ME.email ? "disabled" : ""}><span></span></span></label>
+        ${u.email !== ME.email ? `<button class="btn sm ghost" data-urm="${u.id}">Remove</button>` : ""}
+      </div></div>`).join("")}</div>`;
+  $$("[data-uacc]").forEach(i => i.onchange = async () => { await api(`/api/users/${i.dataset.uacc}`, { method: "PATCH", body: { hasAccess: i.checked } }); toast(i.checked ? "Access turned on" : "Access turned off"); loadUsers(); });
+  $$("[data-uadm]").forEach(i => i.onchange = async () => { await api(`/api/users/${i.dataset.uadm}`, { method: "PATCH", body: { isAdmin: i.checked } }); loadUsers(); });
+  $$("[data-urm]").forEach(b => b.onclick = async () => { if (!confirm("Remove this user? They can sign in again but will have no access.")) return; await api(`/api/users/${b.dataset.urm}`, { method: "DELETE" }); loadUsers(); });
+}
+
+(async () => {
+  await loadMe();
+  SETTINGS = (await api("/api/settings")).values;
+  await refreshState();
+  (await api("/api/moments?limit=40")).forEach(m => MOMENTS.set(m.id, m)); renderFeed();
+  connect();
+  go(TITLES[location.hash.slice(1)] ? location.hash.slice(1) : "live");
+  setInterval(refreshState, 30000);
+})();
