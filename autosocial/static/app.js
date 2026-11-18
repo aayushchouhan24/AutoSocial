@@ -198,9 +198,7 @@ function renderFeed() {
 // ---------------------------------------------------------------- view (waiting clips)
 let VFILTER = "waiting";
 async function loadReview() {
-  const [rows, accs, st] = await Promise.all([api("/api/moments?status=approved,scheduled,review,rejected&limit=120"), api("/api/accounts"), api("/api/settings")]);
-  SETTINGS = st.values;
-  const bar = SETTINGS.auto_approve_min_virality_twitch ?? 46;
+  const [rows, accs] = await Promise.all([api("/api/moments?status=approved,scheduled,review,rejected&limit=120"), api("/api/accounts")]);
   const social = accs.accounts.filter(a => a.platform !== "export");
   rows.forEach(m => MOMENTS.set(m.id, m));
   const has = rows.filter(m => m.video_url);
@@ -212,21 +210,10 @@ async function loadReview() {
       <button data-v="waiting" class="${VFILTER === "waiting" ? "on" : ""}">Waiting to post (${waiting.length})</button>
       <button data-v="below" class="${VFILTER === "below" ? "on" : ""}">Below the bar (${below.length})</button>
       <button data-v="all" class="${VFILTER === "all" ? "on" : ""}">All with video (${has.length})</button></div>
-      <form class="barctl" id="barctl"><label for="bar">Post clips scoring</label>
-        <input class="input" id="bar" type="number" min="0" max="100" step="1" value="${esc(bar)}">
-        <span>or more</span><button class="btn sm">Apply</button></form></div>
-    <p class="muted sm" style="margin:-4px 0 14px">Lower = more clips post, fewer below the bar. Clips move between Waiting and Below the bar right away. Autopilot posts the best waiting clip at each posting time.</p>
+      <span class="muted sm">Autopilot posts the best waiting clip at each posting time. Pick any clip and post it yourself to the account you want.</span></div>
     ${list.length ? `<div class="view-grid">${list.map(m => viewCard(m, social)).join("")}</div>`
       : `<div class="empty"><b>${VFILTER === "below" ? "No below-bar clips" : "Nothing waiting"}</b>${VFILTER === "below" ? "Clips that scored under the autopilot bar stay here for 6 hours." : "New clips appear here as soon as they're edited."}</div>`}`;
   $$("#vfilter button").forEach(b => b.onclick = () => { VFILTER = b.dataset.v; loadReview(); });
-  $("#barctl").onsubmit = async e => {
-    e.preventDefault();
-    const btn = $("#barctl button"); btn.disabled = true; btn.textContent = "Applying...";
-    try {
-      const r = await api("/api/bar", { method: "POST", body: { bar: +$("#bar").value } });
-      toast(`Posting score set to ${r.bar}. ${r.approved} clips moved to Waiting, ${r.lowered} moved below the bar.`);
-    } finally { loadReview(); }
-  };
   $$("[data-postto]").forEach(b => b.onclick = async () => {
     const acc = social.find(a => a.id === +b.dataset.acc);
     if (!confirm(`Post this clip to ${acc.name} now?`)) return;
@@ -449,8 +436,7 @@ const RULES = [
   ["cooldown_sec", "2. Cooldown (seconds)", "Quiet time after a clip on the same channel."],
   ["max_queue_wait_min", "3. Max queue wait (minutes)", "Clips still waiting after this are dropped as stale. Most drops happen here when the queue is busy."],
   ["judge_min_confidence", "4. AI judge: keep if sure above", "0 to 1. The judge also drops clips it thinks aren't worth a short."],
-  ["critic_reject_below", "5. Critic: drop predicted flops below", "Virality score 0-100 after editing."],
-  ["auto_approve_min_virality", "6. Autopilot: post at score", "Clips scoring at least this are posted; the rest are dropped."],
+  ["critic_reject_below", "5. Critic: drop predicted flops below", "Virality score 0-100 after editing. Clips between this and the Posting bar are Below the bar."],
 ];
 // How the virality score is made: weights of the critic's 8 factor scores, per source
 const SCORE = [
@@ -466,14 +452,18 @@ const SCORE = [
   ["critic_rounds", "Max edit rounds", "Editor re-cuts low scorers up to this many times (each costs a few cents)"],
   ["critic_target", "Stop editing at score", "Good enough, stop re-editing"],
 ];
-const RULE_KEYS = new Set([...RULES, ...SCORE].flatMap(([k]) => [k, k + "_twitch", k + "_yt"]));
+const RULE_KEYS = new Set([...RULES, ...SCORE, ["auto_approve_min_virality"]].flatMap(([k]) => [k, k + "_twitch", k + "_yt"]));
 function srcGroup(values, title, desc, rows) {
   const inp = k => `<input class="input" name="${k}" type="number" step="any" value="${esc(values[k])}">`;
   return `<div class="sgroup"><div><h2>${title}</h2><p>${desc}</p></div>
     <div><div class="rules"><div class="rh"></div><div class="rh">Twitch</div><div class="rh">YouTube</div>
     ${rows.map(([k, label, help]) => `<div><div class="label" style="margin:0">${label}</div><div class="help">${help}</div></div>${inp(k + "_twitch")}${inp(k + "_yt")}`).join("")}</div></div></div>`;
 }
-const rulesGroup = values =>
+const barGroup = values => `<div class="sgroup"><div><h2>Posting bar</h2><p>The one number that decides Waiting vs Below the bar.</p></div>
+  <div class="sfield"><label class="label" for="simplebar">Post clips scoring at least</label>
+  <input class="input" id="simplebar" type="number" min="0" max="100" step="1" style="width:110px" value="${esc(values.auto_approve_min_virality_twitch ?? 46)}">
+  <div class="help">Lower = more clips post. On save, clips move between Waiting and Below the bar right away.</div></div></div>`;
+const rulesGroup = values => barGroup(values) +
   srcGroup(values, "Rejection rules", 'A clip is dropped at the first rule it fails, in this order. Twitch and YouTube creators have separate values. Speech in a language outside "Stream languages" is also dropped.', RULES) +
   `<details class="adv"><summary>Advanced: how the score is made (you don't need this)</summary>` +
   srcGroup(values, "How the score is made", "The AI critic scores each finished short on these 8 things (0-100). The virality score is their weighted average plus the boost: a bigger weight makes that factor count more, 0 ignores it. This score is what rules 5 and 6 compare against.", SCORE) +
@@ -521,10 +511,12 @@ async function loadSettings() {
 }
 $("#save-settings").onclick = async () => {
   const out = {};
-  $$("#settings-form input").forEach(i => {
+  $$("#settings-form input[name]").forEach(i => {
     out[i.name] = i.type === "checkbox" ? i.checked : i.type === "number" ? +i.value
       : i.hasAttribute("data-list") ? i.value.split(",").map(s => s.trim()).filter(Boolean) : i.value;
   });
+  const bar = Math.max(0, Math.min(100, Math.round(+$("#simplebar").value)));
+  out.auto_approve_min_virality_twitch = out.auto_approve_min_virality_yt = bar;
   SETTINGS = await api("/api/settings", { method: "PUT", body: out });
   const r = await api("/api/rescore", { method: "POST" });
   toast(r.approved || r.lowered ? `Settings saved. ${r.approved} clips moved to Waiting, ${r.lowered} moved below the bar.` : "Settings saved.");
