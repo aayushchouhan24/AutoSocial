@@ -33,6 +33,7 @@ A 24/7 tool that watches Twitch and YouTube live streams (target: GTA VI, Englis
 
 ## Open items
 - **YouTube is blocked from EC2** ("Sign in to confirm you're not a bot") for yt-dlp, streamlink and even the `/live` page, so YouTube creators don't record and their chat stays empty. YouTube recording now uses yt-dlp (not streamlink) and passes `data/youtube_cookies.txt` when it exists. To finish: put a cookies.txt from a spare Google account there, and install Deno (yt-dlp's JS runtime), then restart. Until then the panel shows the bot-check error on YouTube cards.
+  - Tried on 2026-11-18 without cookies, all still bot-checked: Cloudflare WARP proxy (installed, now stopped and disabled: `warp-svc`, proxy mode on port 40000), every yt-dlp `player_client` (tv, web_safari, mweb, android_vr, web_embedded, ios) both direct and via WARP, and streamlink via WARP. Cookies (or a paid residential proxy) are the only route left. Deno 2.9.8 is installed at `/usr/local/bin/deno`.
 - Google sign-in works (the owner signed in 2026-11-18).
 - The YouTube channel "Call Of Gamerz" hit YouTube's daily `uploadLimitExceeded`. Consider fewer slots for it.
 - The old Mumbai cluster still has the weak `admin` password. Delete or pause it once the new one has run fine for a few days.
