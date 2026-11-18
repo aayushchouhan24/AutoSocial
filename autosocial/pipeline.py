@@ -9,7 +9,7 @@ from .config import per_source
 from .events import log, publish
 from pathlib import Path
 
-from .critic import critic, editor
+from .critic import critic, editor, weighted_score
 from .judge import fallback_verdict, judge
 from .media import audio_holes, dead_air, detect_facecam, extract, frame, probe, timeline, timeline_text
 from .render import render
@@ -178,7 +178,7 @@ class Pipeline:
         tx = m.get("transcript") or {}
         words = tx.get("words", [])
         use_critic = bool(cfg["critic_enabled"]) and plan.get("ai", True)
-        rounds = int(cfg["critic_rounds"]) if (use_critic and auto_edit) else 0
+        rounds = int(per_source(cfg, "critic_rounds", m["channel"])) if (use_critic and auto_edit) else 0
         raw_dur = (await asyncio.to_thread(probe, raw))["duration"]
         best, history = None, []
 
@@ -202,7 +202,7 @@ class Pipeline:
             try:
                 frames = await asyncio.to_thread(self._short_frames, path, plan)
                 async with self.ai:
-                    rep = await asyncio.to_thread(critic, path, plan, words, frames, cfg)
+                    rep = weighted_score(await asyncio.to_thread(critic, path, plan, words, frames, cfg), cfg, m["channel"])
             except Exception as e:
                 log(f"#{mid} critic failed: {str(e)[:200]}", "warn")
                 best = best or cand
@@ -210,10 +210,10 @@ class Pipeline:
             cand["report"] = rep
             history.append({"round": rnd, "score": rep["virality_score"], "band": rep["band"],
                             "changes": plan.get("_changes", [])})
-            log(f"#{mid} critic round {rnd}: {rep['virality_score']} ({rep['band']}) - {rep['summary'][:120]}")
+            log(f"#{mid} critic round {rnd}: {rep['virality_score']} (AI said {rep.get('ai_score')}, {rep['band']}) - {rep['summary'][:120]}")
             if best is None or best["report"] is None or rep["virality_score"] > best["report"]["virality_score"]:
                 best = cand
-            if rnd == rounds or not rep["worth_another_edit"] or rep["virality_score"] >= int(cfg["critic_target"]):
+            if rnd == rounds or not rep["worth_another_edit"] or rep["virality_score"] >= int(per_source(cfg, "critic_target", m["channel"])):
                 break
             self.set_status(mid, "editing")
             try:

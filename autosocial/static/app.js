@@ -255,6 +255,7 @@ function viralPanel(v) {
   const hs = v.heuristics?.hookscore;
   return `<div class="vpanel">
     <div class="vtop"><span class="vnum">${v.virality_score}</span><span class="badge ${BAND[v.band]}">${v.band}</span><span class="muted">~${v.predicted_retention_pct}% watched</span></div>
+    ${v.ai_score != null && v.weights ? `<div class="muted xs" style="margin-top:6px">Weighted from the 8 scores below with your ${v.weights.boost >= 0 ? "+" : ""}${v.weights.boost} boost. The critic's own overall: ${v.ai_score}.</div>` : ""}
     <p class="muted" style="margin:8px 0 0">${esc(v.summary)}</p>
     <div class="vbars">${bars}</div>
     ${issues ? `<ul class="issues">${issues}</ul>` : ""}
@@ -438,13 +439,30 @@ const RULES = [
   ["critic_reject_below", "5. Critic: drop predicted flops below", "Virality score 0-100 after editing."],
   ["auto_approve_min_virality", "6. Autopilot: post at score", "Clips scoring at least this are posted; the rest are dropped."],
 ];
-const RULE_KEYS = new Set(RULES.flatMap(([k]) => [k, k + "_twitch", k + "_yt"]));
-function rulesGroup(values) {
+// How the virality score is made: weights of the critic's 8 factor scores, per source
+const SCORE = [
+  ["w_hook_2s", "Hook (first 2 seconds)", "Does the opening stop the scroll?"],
+  ["w_clarity", "Clarity", "Would a stranger get what's happening?"],
+  ["w_payoff", "Payoff", "Does the moment land: laugh, wow, shock?"],
+  ["w_pacing", "Pacing", "No dead air or slow build"],
+  ["w_visual", "Visual", "Face visible, captions readable, nothing cropped"],
+  ["w_loop", "Loop", "Does the ending make people rewatch?"],
+  ["w_shareability", "Shareability", "Would someone send it to a friend?"],
+  ["w_packaging", "Packaging", "Title and hook text"],
+  ["critic_score_boost", "Score boost", "Added after weighting. +2 keeps the pass rate the same as before these settings."],
+  ["critic_rounds", "Max edit rounds", "Editor re-cuts low scorers up to this many times (each costs a few cents)"],
+  ["critic_target", "Stop editing at score", "Good enough, stop re-editing"],
+];
+const RULE_KEYS = new Set([...RULES, ...SCORE].flatMap(([k]) => [k, k + "_twitch", k + "_yt"]));
+function srcGroup(values, title, desc, rows) {
   const inp = k => `<input class="input" name="${k}" type="number" step="any" value="${esc(values[k])}">`;
-  return `<div class="sgroup"><div><h2>Rejection rules</h2><p>A clip is dropped at the first rule it fails, in this order. Twitch and YouTube creators have separate values. Speech in a language outside "Stream languages" is also dropped.</p></div>
+  return `<div class="sgroup"><div><h2>${title}</h2><p>${desc}</p></div>
     <div><div class="rules"><div class="rh"></div><div class="rh">Twitch</div><div class="rh">YouTube</div>
-    ${RULES.map(([k, label, help]) => `<div><div class="label" style="margin:0">${label}</div><div class="help">${help}</div></div>${inp(k + "_twitch")}${inp(k + "_yt")}`).join("")}</div></div></div>`;
+    ${rows.map(([k, label, help]) => `<div><div class="label" style="margin:0">${label}</div><div class="help">${help}</div></div>${inp(k + "_twitch")}${inp(k + "_yt")}`).join("")}</div></div></div>`;
 }
+const rulesGroup = values =>
+  srcGroup(values, "Rejection rules", 'A clip is dropped at the first rule it fails, in this order. Twitch and YouTube creators have separate values. Speech in a language outside "Stream languages" is also dropped.', RULES) +
+  srcGroup(values, "How the score is made", "The AI critic scores each finished short on these 8 things (0-100). The virality score is their weighted average plus the boost: a bigger weight makes that factor count more, 0 ignores it. This score is what rules 5 and 6 compare against.", SCORE);
 const SMETA = [
   ["What to watch", "Auto-discovery needs Twitch API keys. Manual channels are always watched.", [
     ["auto_categories", "Games to watch", "Exact Twitch names, comma separated. \"Name | 10\" = priority game, its top 10 always watched first"], ["auto_top_n", "Top streams per game", ""],
@@ -461,8 +479,7 @@ const SMETA = [
     ["claude_effort", "Effort", "low, medium or high (direct API models)"],
     ["whisper_model", "Speech model (GPU)", ""], ["whisper_cpu_model", "Speech model (CPU fallback)", ""]]],
   ["Critic and editor agents", "The critic scores the finished short; the editor fixes what it flags and re-renders.", [
-    ["critic_enabled", "Run critic and editor", ""], ["critic_rounds", "Max edit rounds", "Each round costs a few cents"],
-    ["critic_target", "Stop at score", "Good enough, stop editing"]]],
+    ["critic_enabled", "Run critic and editor", "Weights, edit rounds and target are under How the score is made"]]],
   ["Editing", "", [
     ["dead_air_cut", "Remove dead air", "Cuts silent, static gaps inside clips"], ["dead_air_min_sec", "Dead air longer than (s)", ""],
     ["render_fps", "Frame rate", ""], ["caption_font", "Caption font", "Any installed font"], ["caption_words_per_chunk", "Words per caption", ""],

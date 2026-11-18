@@ -103,6 +103,29 @@ DEFAULT_SETTINGS = {
     "critic_reject_below_yt": 30,
     "auto_approve_min_virality_twitch": 46,  # autopilot posts clips scoring at least this
     "auto_approve_min_virality_yt": 46,
+    # --- how the virality score is made, per source: weighted average of the critic's 8 factor scores
+    "w_hook_2s_twitch": 3,
+    "w_hook_2s_yt": 3,
+    "w_clarity_twitch": 2.5,
+    "w_clarity_yt": 2.5,
+    "w_payoff_twitch": 2.5,
+    "w_payoff_yt": 2.5,
+    "w_pacing_twitch": 1,
+    "w_pacing_yt": 1,
+    "w_visual_twitch": 1,
+    "w_visual_yt": 1,
+    "w_loop_twitch": 0.5,
+    "w_loop_yt": 0.5,
+    "w_shareability_twitch": 1,
+    "w_shareability_yt": 1,
+    "w_packaging_twitch": 0.5,
+    "w_packaging_yt": 0.5,
+    "critic_score_boost_twitch": 2,          # added to the weighted average (keeps scores close to the critic's own)
+    "critic_score_boost_yt": 2,
+    "critic_rounds_twitch": 2,               # max auto re-edits per clip
+    "critic_rounds_yt": 2,
+    "critic_target_twitch": 78,              # stop editing once the score reaches this
+    "critic_target_yt": 78,
     # --- live moment detection
     "max_clips_per_channel_hour": 4,   # per Twitch channel; your YouTube creators are not capped
     "chat_lag_sec": 6,
@@ -121,8 +144,6 @@ DEFAULT_SETTINGS = {
     "youtube_speech_language": "hi",  # your YouTube creators speak Hindi/Hinglish ("" = auto-detect)
     # --- virality critic + editor agents
     "critic_enabled": True,
-    "critic_rounds": 2,              # max auto re-edits per clip
-    "critic_target": 78,             # stop editing once the predicted score reaches this
     # --- edit
     "render_fps": 0,                 # 0 = match source (60 for 60fps streams)
     "caption_font": "Montserrat Black",

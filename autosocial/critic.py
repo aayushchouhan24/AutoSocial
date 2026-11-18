@@ -106,6 +106,30 @@ if no edit could save it. Timestamps in issues are seconds in the SHORT (0 = fir
 CRITIC_SYSTEM += AUDIENCE
 
 
+FACTORS = ("hook_2s", "clarity", "payoff", "pacing", "visual", "loop", "shareability", "packaging")
+
+
+def band(score):
+    return "flop" if score < 40 else "meh" if score < 60 else "solid" if score < 80 else "viral"
+
+
+def weighted_score(rep: dict, cfg, channel) -> dict:
+    """Replace the critic's own overall number with a weighted average of its 8 factor scores, using this
+    source's weights (Settings > How the score is made), plus the source's boost. The critic's own number
+    is kept as ai_score. All weights 0 = keep the critic's number."""
+    from .config import per_source
+    s = rep.get("scores") or {}
+    ws = {f: max(0.0, float(per_source(cfg, f"w_{f}", channel) or 0)) for f in FACTORS}
+    tot = sum(ws.values())
+    rep["ai_score"] = rep.get("ai_score", rep["virality_score"])
+    if not s or tot <= 0:
+        return rep
+    boost = float(per_source(cfg, "critic_score_boost", channel) or 0)
+    sc = int(round(min(100.0, max(0.0, sum(ws[f] * float(s.get(f, 0)) for f in FACTORS) / tot + boost))))
+    rep.update(virality_score=sc, band=band(sc), weights={**ws, "boost": boost})
+    return rep
+
+
 def critic(short_path: Path, plan: dict, words: list, frames: list, cfg) -> dict:
     # Describe the short exactly as rendered: only the kept parts, in play order, on the SHORT's own clock.
     from .render import build_parts

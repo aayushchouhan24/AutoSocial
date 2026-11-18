@@ -53,6 +53,8 @@ A clip is dropped at the first rule it fails. Each rule has a Twitch and a YouTu
 7. `auto_approve_min_virality` autopilot bar
 The old shared keys (`detect_threshold`, `judge_min_confidence`, ...) are only a fallback now.
 
+**Virality score** (`critic.weighted_score`): the critic scores 8 factors 0-100; the score used by rules 6-7 is their weighted average (`w_<factor>_twitch/_yt`) plus `critic_score_boost_*` (default +2, which reproduced the old pass rate: 49 vs 48 of 80 past clips at the 46 bar). The critic's own overall number is kept as `ai_score`. `critic_rounds_*` (owner had 1) and `critic_target_*` are per source too.
+
 ## Settings and behaviour the owner asked for (keep)
 - **Content:** GTA VI only. Languages en and hi. YouTube creators are added manually and are prioritised.
 - **Facecam:** in the stacked layout the top panel is cropped around the detected face (`fcx/fcy/fw/fh` in the channel's facecam), not just the centre of the webcam box.
