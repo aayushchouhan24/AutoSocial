@@ -30,6 +30,7 @@ def test_prune_queue():
     highs = [_clip(80 + i, t, channel=f"c{i}", peak=i * 9999) for i, t in enumerate(names)]
     low = _clip(60, "a boring low scoring clip", channel="zz", peak=5)
     drop = publisher.prune_queue(cfg)
+    db.flush()                                                     # status writes go through a background writer
     st = {m["id"]: m["status"] for m in db.find("moments")}
     assert st[best] == "approved"
     assert st[dup_time] == "dismissed" and "similar" in drop[dup_time]
