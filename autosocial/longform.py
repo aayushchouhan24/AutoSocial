@@ -455,6 +455,8 @@ MOTION_DIR = ASSETS.parent / "motion"
 def motion_batch(items, work: Path, concurrency=4):
     """Remotion overlays for one video: on the worker server when one is alive, else here."""
     from . import offload
+    if not offload.REMOTION_OFF:                       # GPU on this server renders these fastest
+        return _motion_batch_here(items, work, concurrency)
     return offload.run("motion", (items, work, concurrency), {}, [], [o for _, _, o in items],
                        lambda: _motion_batch_here(items, work, concurrency))
 

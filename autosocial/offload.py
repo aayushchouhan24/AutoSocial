@@ -23,6 +23,9 @@ FUNCS = {                  # job kind -> "module:function"
     "motion": "autosocial.longform:_motion_batch_here",
 }
 _alive = {"at": 0.0, "name": None}
+# Remotion work (Editor scenes, Director motion graphics) is fastest on the main server's GPU, so it stays there
+# unless OFFLOAD_REMOTION=1; shorts rendering (CPU filters) always goes to a live worker.
+REMOTION_OFF = os.getenv("OFFLOAD_REMOTION", "0") == "1"
 
 
 def worker():

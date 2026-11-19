@@ -293,8 +293,9 @@ def render(shots, look, ctx, size, work: Path, cfg, progress=lambda m: None):
             progress(["Rendering the scenes", "Fixing scenes that failed", "Rendering simple versions of failed scenes"][rnd])
             batch = [shots[i] for i in todo]
             from . import offload
+            here = lambda: _node_render(job_dir, public, size, batch, work, progress)
             res = offload.run("scenes", (job_dir, public, size, batch, work), {}, [job_dir, public], [s["out"] for s in batch],
-                              lambda: _node_render(job_dir, public, size, batch, work, progress), progress=progress)
+                              here, progress=progress) if offload.REMOTION_OFF else here()
             errs = {f["id"]: f["error"] for f in res.get("failed", [])}
             if errs:
                 log(f"editor: {len(errs)} scene(s) failed (round {rnd + 1}): {next(iter(errs.values()))[:200]}", "warn")
