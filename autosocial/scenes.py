@@ -111,7 +111,7 @@ KIT_DOC = """KIT API (import from "../../kit"; units: px for 2D, grid blocks for
   <Icon name="fire|bolt|wing|map|home|heart|star|eye|cloud|hand|check|x|muscle|moon|sun|person|clock" x y size color bg at/>;
   <Phone x y h tilt screen>children</Phone>; <Donut pct x y size color at label/>.
 - <Card title text bg/>: a plain title card.
-From "remotion" you may use AbsoluteFill, Sequence, Img, staticFile, interpolate, spring, random, useCurrentFrame, useVideoConfig."""
+From "remotion" you may use AbsoluteFill, Sequence, Img, staticFile, interpolate, interpolateColors, spring, random, useCurrentFrame, useVideoConfig."""
 
 SCENE_RULES = """You write ONE scene of a video as a Remotion React component in TypeScript (TSX).
 Output only the file content. Rules:
