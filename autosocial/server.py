@@ -631,10 +631,19 @@ def costs_instances(period: str = "month", start: str = "", end: str = "", refre
 
 
 @app.get("/api/stats")
-def machine_stats(since: float = 0):
+def machine_stats(since: float = 0, host: str = ""):
+    import socket
+    import time as _t
     from . import stats
+    me = socket.gethostname()
+    hosts = [{"name": me, "role": "main", "alive": True}] + [
+        {"name": w["_id"], "role": "worker", "alive": w.get("ts", 0) > _t.time() - 30, "slots": w.get("slots"), "running": w.get("running")}
+        for w in db.col("workers").find().sort("_id", 1)]
+    if host and host != me:
+        return {**stats.remote(host, since), "hosts": hosts, "host": host,
+                "app": {"jobs_running": next((h.get("running") for h in hosts if h["name"] == host), None)}}
     st = manager.state()
-    return {**stats.snapshot(since), "app": {
+    return {**stats.snapshot(since), "hosts": hosts, "host": me, "app": {
         "recording": sum(1 for c in st["channels"] if c["watching"]), "queue": st["queue"], "paused": st.get("paused"),
         "editor_busy": db.editor_busy(), "director": getattr(director, "busy", None)}}
 

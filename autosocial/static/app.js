@@ -875,7 +875,7 @@ $("#save-settings").onclick = async () => {
 // ---------------------------------------------------------------- logs
 const logLine = l => `<div class="${l.level}"><time>${new Date(l.ts * 1000).toLocaleTimeString()}</time>${esc(l.msg)}</div>`;
 // ---------------------------------------------------------------- stats (live machine)
-let STATS = { hist: [], last: 0, timer: null, sort: "cpu" };
+let STATS = { hist: [], last: 0, timer: null, sort: "cpu", host: "" };
 const bytes = (b, d = 1) => { if (b == null) return "–"; const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0; while (Math.abs(b) >= 1024 && i < 4) { b /= 1024; i++; } return b.toFixed(i ? d : 0) + " " + u[i]; };
 const rate = b => bytes(b) + "/s";
 const mbps = b => (b * 8 / 1e6).toFixed(b * 8 / 1e6 < 10 ? 2 : 1) + " Mbps";
@@ -892,7 +892,8 @@ async function loadStats() {
   clearTimeout(STATS.timer);
   if (PAGE !== "stats") return;
   let d;
-  try { d = await api(`/api/stats?since=${STATS.last}`); } catch { STATS.timer = setTimeout(loadStats, 4000); return; }
+  try { d = await api(`/api/stats?since=${STATS.last}&host=${encodeURIComponent(STATS.host)}`); } catch { STATS.timer = setTimeout(loadStats, 4000); return; }
+  if (!STATS.host) STATS.host = d.host;
   STATS.hist = [...STATS.hist, ...d.history].slice(-450);
   if (STATS.hist.length) STATS.last = STATS.hist[STATS.hist.length - 1].t;
   renderStats(d);
@@ -900,22 +901,27 @@ async function loadStats() {
 }
 function renderStats(d) {
   const n = d.now || {};
-  if (!n.cpu) { $("#machine").innerHTML = `<div class="empty"><b>Starting the sampler</b>Stats appear in a couple of seconds.</div>`; return; }
+  const tabs = `<div class="toolbar"><div class="seg" id="s-host">${(d.hosts || []).map(h => `<button data-h="${esc(h.name)}" class="${h.name === STATS.host ? "on" : ""}">
+      ${h.role === "main" ? "Main server" : "Worker"} <span class="muted xs">${esc(h.name)}</span>${h.role === "worker" ? ` <span class="badge ${h.alive ? "ok" : "warn"}">${h.alive ? `${h.running ?? 0}/${h.slots ?? "?"} jobs` : "offline"}</span>` : ""}</button>`).join("")}</div>
+      ${d.age != null ? `<span class="muted xs">updated ${Math.round(d.age)} s ago</span>` : ""}</div>`;
+  const bindHosts = () => $$("#s-host button").forEach(b => b.onclick = () => { STATS.host = b.dataset.h; STATS.hist = []; STATS.last = 0; clearTimeout(STATS.timer); loadStats(); });
+  if (!n.cpu) { $("#machine").innerHTML = tabs + `<div class="empty"><b>No stats yet</b>${d.age == null && STATS.host !== d.hosts?.[0]?.name ? "This server hasn't reported yet." : "Stats appear in a couple of seconds."}</div>`; bindHosts(); return; }
   const c = n.cpu, r = n.ram, g = n.gpu?.gpus?.[0], up = Date.now() / 1000 - n.sys.boot, a = d.app || {};
   const ago2 = s => s > 86400 ? `${Math.floor(s / 86400)}d ${Math.floor(s % 86400 / 3600)}h` : s > 3600 ? `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m` : `${Math.floor(s / 60)}m`;
   const procs = STATS.sort === "mem" ? n.top_mem : n.top_cpu;
-  $("#machine").innerHTML = `
+  $("#machine").innerHTML = tabs + `
     <div class="sgrid4">
       <div class="card"><div class="muted sm">CPU (${c.count} cores)</div><div class="cbig">${c.total}%</div>${pctBar(c.total)}<div class="muted xs">load ${c.load.map(x => x.toFixed(2)).join(" / ")} ${c.load[0] > c.count ? `<span class="badge warn">overloaded</span>` : ""}</div></div>
       <div class="card"><div class="muted sm">Memory</div><div class="cbig">${r.pct}%</div>${pctBar(r.pct)}<div class="muted xs">${bytes(r.used)} of ${bytes(r.total)} · swap ${bytes(r.swap_used)}</div></div>
       <div class="card"><div class="muted sm">GPU ${g ? esc(g.name) : ""}</div><div class="cbig">${g ? (g.util ?? 0) + "%" : "–"}</div>${g ? pctBar(g.util) : ""}<div class="muted xs">${g ? `VRAM ${bytes(g.mem_used * 1048576)} of ${bytes(g.mem_total * 1048576)} · ${g.temp}°C · ${Math.round(g.power)} W` : "no NVIDIA GPU found"}</div></div>
       <div class="card"><div class="muted sm">Network</div><div class="cbig" style="font-size:22px">↓ ${mbps(n.net.reduce((t, x) => t + x.rx, 0))}</div><div class="muted sm">↑ ${mbps(n.net.reduce((t, x) => t + x.tx, 0))}</div><div class="muted xs">${n.sys.conns ?? "–"} open connections</div></div>
     </div>
-    <div class="card"><div class="row" style="gap:18px;flex-wrap:wrap">
+    ${a.jobs_running != null ? `<div class="card"><span class="sm"><b>${a.jobs_running}</b> <span class="muted">render job(s) running on this worker</span></span>
+      <span class="sm muted"> · up ${ago2(up)} · ${n.sys.procs} processes</span></div>` : `<div class="card"><div class="row" style="gap:18px;flex-wrap:wrap">
       <span class="sm"><b>${a.recording ?? 0}</b> <span class="muted">streams recording</span></span><span class="sm"><b>${a.queue ?? 0}</b> <span class="muted">clips in the pipeline queue</span></span>
       <span class="sm"><span class="muted">Editor</span> <b>${a.editor_busy ? "working" : "idle"}</b></span><span class="sm"><span class="muted">Director</span> <b>${esc(a.director || "idle")}</b></span>
       ${a.paused ? `<span class="badge info">shorts, Director and posting paused for the Editor</span>` : ""}
-      <span class="sm muted">up ${ago2(up)} · ${n.sys.procs} processes · ${n.sys.threads} threads${n.sys.host ? " · " + esc(n.sys.host) : ""}</span></div></div>
+      <span class="sm muted">up ${ago2(up)} · ${n.sys.procs} processes · ${n.sys.threads} threads${n.sys.host ? " · " + esc(n.sys.host) : ""}</span></div></div>`}
     <div class="cgrid">
       <div class="card"><h2>CPU</h2>${spark("cpu")}
         <div class="cores">${c.cores.map((p, i) => `<div class="sline"><span>core ${i}</span>${pctBar(p)}<em>${Math.round(p)}%</em></div>`).join("")}</div>
@@ -952,6 +958,7 @@ function renderStats(d) {
       <table class="ctable" style="margin-top:8px"><tr><th>Process</th><th>PID</th><th>CPU</th><th>Memory</th><th>Threads</th><th>Running for</th></tr>
         ${procs.map(p => `<tr><td><b>${esc(p.kind)}</b><div class="muted xs truncate" style="max-width:640px" title="${esc(p.cmd)}">${esc(p.cmd || p.name)}</div></td><td class="muted">${p.pid}</td><td>${p.cpu}%</td><td>${bytes(p.mem)}</td><td class="muted">${p.threads}</td><td class="muted">${ago2(p.age)}</td></tr>`).join("")}</table></div>`;
   $$("#s-sort button").forEach(b => b.onclick = () => { STATS.sort = b.dataset.s; renderStats(d); });
+  bindHosts();
 }
 
 // ---------------------------------------------------------------- costs

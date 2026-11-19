@@ -171,6 +171,29 @@ def start():
         threading.Thread(target=_loop, daemon=True, name="stats").start()
 
 
+def publish_forever(role="worker", every=4.0):
+    """Write this machine's live stats to Mongo so the panel (on the main server) can show them."""
+    import socket
+    from . import db
+    start()
+    name = socket.gethostname()
+    while True:
+        try:
+            with _lock:
+                doc = {"role": role, "ts": time.time(), "now": dict(LATEST), "history": list(HISTORY)}
+            db.col("machine_stats").replace_one({"_id": name}, {"_id": name, **doc}, upsert=True)
+        except Exception as e:
+            print(f"stats publish: {e}", flush=True)
+        time.sleep(every)
+
+
+def remote(name, since=0.0):
+    from . import db
+    d = db.col("machine_stats").find_one({"_id": name}) or {}
+    return {"now": d.get("now") or {}, "history": [p for p in d.get("history") or [] if p["t"] > since],
+            "age": time.time() - d["ts"] if d.get("ts") else None}
+
+
 def snapshot(since=0.0):
     start()
     with _lock:

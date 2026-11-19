@@ -66,7 +66,7 @@ for (const [n, s] of todo.entries()) {
           console.log(JSON.stringify({ progress: s.id, n: n + 1, of: todo.length, frames: renderedFrames, total: composition.durationInFrames }));
         }
       },
-      composition, serveUrl, inputProps: {}, outputLocation: s.out, codec: "h264", crf: 18, muted: true,
+      composition, serveUrl, inputProps: {}, outputLocation: s.out, codec: "h264", crf: 18, x264Preset: "veryfast", muted: true,
       imageFormat: "jpeg", jpegQuality: 92, pixelFormat: "yuv420p", concurrency: job.concurrency ?? 4,
       timeoutInMilliseconds: 120000, chromiumOptions: { gl: process.env.MOTION_GL || "swangle" },
     });

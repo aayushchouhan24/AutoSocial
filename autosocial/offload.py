@@ -208,6 +208,8 @@ def work_forever(slots=None):
     from .render import ensure_sfx
     ensure_sfx()                                       # the generated sound effects live with the code, not in S3
     threading.Thread(target=beat, daemon=True).start()
+    from . import stats
+    threading.Thread(target=stats.publish_forever, daemon=True, name="stats-publish").start()   # for the Stats tab
     if storage.enabled():
         pull_shared()
     last_pull = time.time()
