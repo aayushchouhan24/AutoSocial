@@ -108,7 +108,7 @@ def youtube_auth_url(base: str):
     from google_auth_oauthlib.flow import Flow
     redirect = base + "/api/accounts/youtube/callback" if youtube_is_web_client() else "http://localhost:8765/"
     flow = Flow.from_client_config(_client_config(), scopes=YT_SCOPES, redirect_uri=redirect)
-    url, state = flow.authorization_url(access_type="offline", prompt="consent", include_granted_scopes="true")
+    url, state = flow.authorization_url(access_type="offline", prompt="consent")  # no granted-scope merge: the login client would add openid/email scopes
     _pending_flows[state] = (flow, time.time())
     for k in [k for k, (_, t) in _pending_flows.items() if time.time() - t > 3600]:
         _pending_flows.pop(k, None)
@@ -125,6 +125,7 @@ def youtube_finish(pasted: str):
             raise ValueError("this sign-in link expired; click Connect again")
         state = next(iter(_pending_flows))
     flow, _ = _pending_flows.pop(state)
+    os.environ.setdefault("OAUTHLIB_RELAX_TOKEN_SCOPE", "1")  # Google may still return extra scopes; a superset is fine
     flow.fetch_token(code=code)
     return _save_youtube(flow.credentials)
 
