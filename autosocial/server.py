@@ -376,7 +376,7 @@ async def youtube_connect():
 def youtube_auth_url(request: Request):
     if not publisher.youtube_has_client():
         raise HTTPException(400, "upload your Google OAuth client file first")
-    base = auth.PUBLIC_URL or str(request.base_url).rstrip("/")
+    base = auth.PUBLIC_URL or f'{request.headers.get("x-forwarded-proto", request.url.scheme)}://{request.headers.get("host", request.url.netloc)}'
     return {"url": publisher.youtube_auth_url(base), "web": publisher.youtube_is_web_client()}
 
 
@@ -479,6 +479,7 @@ def _eview(p):
 
 
 @app.get("/api/editor")
+@app.get("/api/editor/")  # live nginx 301s /api/editor -> /api/editor/
 def editor_list():
     return [_eview(p) for p in db.find("eprojects", {}, sort=[("id", -1)], limit=50,
                                        fields=["name", "status", "stage", "progress", "thumb_path", "updated_at", "aspect"])]
@@ -494,6 +495,7 @@ class EProjectIn(BaseModel):
 
 
 @app.post("/api/editor")
+@app.post("/api/editor/")
 def editor_create(p: EProjectIn):
     from .editor import FIELDS as EF
     pid = db.insert("eprojects", dict(EF, name=(p.name or "New edit")[:80], created_at=time.time(), updated_at=time.time()))

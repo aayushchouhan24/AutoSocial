@@ -10,6 +10,7 @@ on every enabled account.
 """
 import asyncio
 import json
+import os
 import shutil
 import time
 from datetime import datetime, timedelta
@@ -53,8 +54,19 @@ def caption_text(m, limit=2200):
 
 
 # ---------------------------------------------------------------- YouTube
+def _login_client():
+    """The panel's Google login client (a Web client, from .env); used for YouTube when set."""
+    cid, sec = os.getenv("GOOGLE_CLIENT_ID", "").strip(), os.getenv("GOOGLE_CLIENT_SECRET", "").strip()
+    return {"web": {"client_id": cid, "client_secret": sec, "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+                    "token_uri": "https://oauth2.googleapis.com/token"}} if cid and sec else None
+
+
+def _client_config():
+    return _login_client() or json.loads(YT_CLIENT_SECRET.read_text(encoding="utf8"))
+
+
 def youtube_has_client():
-    return YT_CLIENT_SECRET.exists()
+    return bool(_login_client()) or YT_CLIENT_SECRET.exists()
 
 
 def youtube_save_client(text: str):
@@ -86,7 +98,7 @@ def youtube_connect():
 
 
 def youtube_is_web_client():
-    return "web" in json.loads(YT_CLIENT_SECRET.read_text(encoding="utf8"))
+    return "web" in _client_config()
 
 
 def youtube_auth_url(base: str):
@@ -95,7 +107,7 @@ def youtube_auth_url(base: str):
     localhost, so the user pastes that address back."""
     from google_auth_oauthlib.flow import Flow
     redirect = base + "/api/accounts/youtube/callback" if youtube_is_web_client() else "http://localhost:8765/"
-    flow = Flow.from_client_secrets_file(str(YT_CLIENT_SECRET), scopes=YT_SCOPES, redirect_uri=redirect)
+    flow = Flow.from_client_config(_client_config(), scopes=YT_SCOPES, redirect_uri=redirect)
     url, state = flow.authorization_url(access_type="offline", prompt="consent", include_granted_scopes="true")
     _pending_flows[state] = (flow, time.time())
     for k in [k for k, (_, t) in _pending_flows.items() if time.time() - t > 3600]:
