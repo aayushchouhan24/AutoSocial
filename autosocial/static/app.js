@@ -815,7 +815,9 @@ const SMETA = [
     ["price_claude_cache_read", "Claude cache read", "per 1M tokens"], ["price_claude_cache_write", "Claude cache write", "per 1M tokens"],
     ["price_polly_neural", "Polly neural", "per 1M characters"], ["price_polly_generative", "Polly generative", "per 1M characters"],
     ["price_server_hour", "Server per hour", "EC2 instance"], ["price_disk_month", "Disk per month", ""], ["price_ip_hour", "Public IP per hour", ""],
-    ["price_s3_gb_month", "S3 per GB-month", ""]]],
+    ["price_s3_gb_month", "S3 per GB-month", ""],
+    ["credits_total", "AWS credits given ($)", "For 'Credits left' when AWS Billing access isn't on. 0 = not set"],
+    ["credits_since", "Credits started on", "YYYY-MM-DD"]]],
   ["Critic and editor agents", "The critic scores the finished short; the editor fixes what it flags and re-renders.", [
     ["critic_enabled", "Run critic and editor", "Weights, edit rounds and target are under How the score is made"]]],
   ["Editing", "", [
@@ -908,17 +910,18 @@ async function loadCosts() {
 }
 
 // AWS bill: filters are kept between visits; each new view is one Cost Explorer query (cached 6 h)
-let BILL = { period: "month", group: "service", q: "", min: 0, sort: "usd", data: null };
+let BILL = { period: "month", group: "service", group2: "", q: "", min: 0, sort: "usd", data: null, open: {} };
 try { Object.assign(BILL, JSON.parse(localStorage.getItem("bill") || "{}"), { data: null }); } catch { }
 const BILL_PERIODS = [["month", "This month"], ["last_month", "Last month"], ["7d", "Last 7 days"], ["30d", "Last 30 days"], ["90d", "Last 90 days"], ["year", "This year"]];
 const BILL_GROUPS = [["service", "Service"], ["region", "Region"], ["usage", "Usage type"], ["instance", "Instance type"], ["operation", "Operation"], ["type", "Charge type (incl. credits)"]];
 async function loadBill(refresh = false) {
   const el = $("#awsbill"); if (!el) return;
   try { localStorage.setItem("bill", JSON.stringify({ ...BILL, data: undefined })); } catch { }
-  if (!BILL.data || refresh || BILL.data.period !== BILL.period || BILL.data.group !== BILL.group) {
+  if (!BILL.data || refresh || BILL.data.period !== BILL.period || BILL.data.group !== BILL.group || (BILL.data.group2 || "") !== BILL.group2) {
     el.innerHTML = `<h2>AWS bill (real)</h2><div class="muted sm">Loading from AWS Cost Explorer...</div>`;
-    BILL.data = await api(`/api/costs/aws?period=${BILL.period}&group=${BILL.group}${refresh ? "&refresh=1" : ""}`);
+    BILL.data = await api(`/api/costs/aws?period=${BILL.period}&group=${BILL.group}&group2=${BILL.group2}${refresh ? "&refresh=1" : ""}`);
   }
+  const cl = BILL.data.credits_left || {};
   const d = BILL.data, q = BILL.q.trim().toLowerCase();
   const rows = (d.rows || []).filter(r => (!q || r.name.toLowerCase().includes(q)) && Math.abs(r.usd) >= (+BILL.min || 0))
     .sort((x, y) => BILL.sort === "name" ? x.name.localeCompare(y.name) : BILL.sort === "asc" ? x.usd - y.usd : y.usd - x.usd);
@@ -926,10 +929,11 @@ async function loadBill(refresh = false) {
   const label = (BILL_GROUPS.find(g => g[0] === BILL.group) || [])[1];
   el.innerHTML = `<div class="row" style="justify-content:space-between;align-items:baseline"><h2 style="margin:0">AWS bill (real)</h2>
       <span class="muted xs">${d.ok ? `${esc(d.start)} to ${esc(d.end)} · fetched ${ago(d.fetched)}` : ""}</span></div>
-    <p class="muted sm">Whole AWS account from Cost Explorer (includes your other projects), charges before credits. About a day behind; cached 6 hours.</p>
+    <p class="muted sm">Every region and every service of the whole AWS account (your other projects too), from Cost Explorer, charges before credits. About a day behind; cached 6 hours.</p>
     <div class="bfilters">
       <label class="sm">Period <select class="input sm" id="b-period">${BILL_PERIODS.map(([k, t]) => `<option value="${k}" ${k === BILL.period ? "selected" : ""}>${t}</option>`).join("")}</select></label>
       <label class="sm">Group by <select class="input sm" id="b-group">${BILL_GROUPS.map(([k, t]) => `<option value="${k}" ${k === BILL.group ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+      <label class="sm">Then by <select class="input sm" id="b-group2"><option value="">(nothing)</option>${BILL_GROUPS.filter(g => g[0] !== BILL.group).map(([k, t]) => `<option value="${k}" ${k === BILL.group2 ? "selected" : ""}>${t}</option>`).join("")}</select></label>
       <label class="sm">Sort <select class="input sm" id="b-sort">${[["usd", "Highest first"], ["asc", "Lowest first"], ["name", "Name"]].map(([k, t]) => `<option value="${k}" ${k === BILL.sort ? "selected" : ""}>${t}</option>`).join("")}</select></label>
       <label class="sm">Min $ <input class="input sm" id="b-min" type="number" min="0" step="1" value="${BILL.min || 0}" style="width:80px"></label>
       <input class="input sm" id="b-q" placeholder="Filter, e.g. Bedrock, EC2, Claude" value="${esc(BILL.q)}" style="flex:1;min-width:160px">
@@ -939,14 +943,24 @@ async function loadBill(refresh = false) {
       <div><span class="muted xs">Before credits</span><b>${usd(d.total)}</b></div>
       <div><span class="muted xs">Credits applied</span><b>${usd(d.credits)}</b></div>
       <div><span class="muted xs">You pay</span><b>${usd(d.paid)}</b></div>
+      <div><span class="muted xs">Credits left</span><b>${cl.left != null ? usd(cl.left) : "–"}</b>
+        <span class="muted xs">${cl.source === "billing" ? "from AWS Billing" : cl.source === "settings" ? `${usd(cl.total, 0)} given, ${usd(cl.used, 0)} used since ${esc(cl.since)}` : "set the credit total in Settings &gt; Costs"}</span></div>
       ${q || +BILL.min ? `<div><span class="muted xs">Shown (${rows.length} rows)</span><b>${usd(shown)}</b></div>` : ""}</div>
     ${d.days.length > 1 ? `<div class="cbars" style="height:110px;margin:6px 0 14px">${d.days.map(x => `<div title="${x.day}: ${usd(x.usd)}"><i style="height:${Math.max(1, x.usd / mx * 100)}%"></i><span>${d.days.length <= 31 ? x.day.slice(8) : ""}</span></div>`).join("")}</div>` : ""}
     ${rows.length ? `<table class="ctable"><tr><th>${esc(label)}</th><th>Usage</th><th>Cost</th><th>Share</th></tr>
-      ${rows.map(r => `<tr><td>${esc(r.name)}</td><td class="muted">${r.qty ? (+r.qty).toLocaleString(undefined, { maximumFractionDigits: 1 }) : "–"}</td><td>${usd(r.usd)}</td><td class="muted">${d.total ? (r.usd / d.total * 100).toFixed(1) + "%" : ""}</td></tr>`).join("")}</table>`
+      ${rows.map((r, i) => {
+        const qty = x => x.qty ? (+x.qty).toLocaleString(undefined, { maximumFractionDigits: 1 }) : "–";
+        const pct = x => d.total ? (x.usd / d.total * 100).toFixed(1) + "%" : "";
+        const open = BILL.open[r.name], sub = (r.sub || []);
+        return `<tr ${sub.length ? `class="bexp" data-bopen="${i}"` : ""}><td>${sub.length ? `<span class="muted">${open ? "▾" : "▸"}</span> ` : ""}${esc(r.name)}</td><td class="muted">${qty(r)}</td><td>${usd(r.usd)}</td><td class="muted">${pct(r)}</td></tr>`
+          + (open ? sub.map(x => `<tr class="bsub"><td>${esc(x.name)}</td><td class="muted">${qty(x)}</td><td>${usd(x.usd)}</td><td class="muted">${pct(x)}</td></tr>`).join("") : "");
+      }).join("")}</table>`
       : `<div class="empty"><b>Nothing matches</b>Clear the filter or lower the minimum.</div>`}`}`;
   $("#b-period").onchange = e => { BILL.period = e.target.value; loadBill(); };
   $("#b-group").onchange = e => { BILL.group = e.target.value; loadBill(); };
   $("#b-sort").onchange = e => { BILL.sort = e.target.value; loadBill(); };
+  $("#b-group2").onchange = e => { BILL.group2 = e.target.value; BILL.open = {}; loadBill(); };
+  $$("[data-bopen]").forEach(tr => tr.onclick = () => { const n = rows[+tr.dataset.bopen].name; BILL.open[n] = !BILL.open[n]; loadBill(); });
   $("#b-min").onchange = e => { BILL.min = +e.target.value || 0; loadBill(); };
   $("#b-q").oninput = e => { BILL.q = e.target.value; clearTimeout(BILL.t); BILL.t = setTimeout(() => { loadBill(); const i = $("#b-q"); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }, 250); };
   $("#b-refresh").onclick = () => loadBill(true);

@@ -354,3 +354,5 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 .bfilters select { height: 30px; }
 .bsum { display: flex; flex-wrap: wrap; gap: 28px; margin-bottom: 8px; }
 .bsum div { display: flex; flex-direction: column; } .bsum b { font-size: 20px; font-variant-numeric: tabular-nums; }
+.bexp { cursor: pointer; } .bexp:hover td { background: var(--accent); }
+.bsub td { font-size: 12px; color: var(--muted-fg); } .bsub td:first-child { padding-left: 28px; }

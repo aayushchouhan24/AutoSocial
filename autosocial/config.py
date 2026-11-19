@@ -162,6 +162,8 @@ DEFAULT_SETTINGS = {
     "price_disk_month": 24.0,           # 300 GB gp3 at $0.08/GB-month (3000 IOPS / 125 MB/s included)
     "price_ip_hour": 0.005,             # public IPv4
     "price_s3_gb_month": 0.023,         # S3 Standard
+    "credits_total": 0,                 # AWS credits you were given (USD), for "credits left" (0 = not set)
+    "credits_since": "",                # date they started, YYYY-MM-DD
     "server_since": 1795063001,         # current server launched 2026-11-19 04:36 UTC; hours are counted from here
     "max_clip_age_hours": 24,
     "queue_max": 30,                 # waiting clips kept; the lowest-scoring extras are deleted

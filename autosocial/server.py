@@ -610,11 +610,11 @@ def costs_report():
 
 
 @app.get("/api/costs/aws")
-def costs_aws(period: str = "month", group: str = "service", refresh: bool = False):
+def costs_aws(period: str = "month", group: str = "service", group2: str = "", refresh: bool = False):
     from . import costs
-    if refresh:                                   # bypass the 6 h cache (costs $0.03 in Cost Explorer requests)
-        costs.db.col("cost_cache").delete_one({"_id": f"aws_bill|{period}|{group}"})
-    return costs.aws_bill(period, group)
+    if refresh:                                   # bypass the 6 h cache (a few cents of Cost Explorer requests)
+        costs.db.col("cost_cache").delete_many({"_id": {"$in": [f"aws_bill|{period}|{group}|{group2}", "credits_left"]}})
+    return {**costs.aws_bill(period, group, group2=group2), "credits_left": costs.credits_left()}
 
 
 @app.get("/api/logs")

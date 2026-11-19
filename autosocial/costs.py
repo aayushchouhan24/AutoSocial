@@ -104,13 +104,14 @@ def _period(name, now):
     return d.replace(day=1), tomorrow
 
 
-def aws_bill(period="month", group="service", now=None):
+def aws_bill(period="month", group="service", now=None, group2=""):
     """The real AWS bill (whole account) from Cost Explorer: charges before credits grouped by `group`, the
     credits applied, and a daily total. Cost Explorer bills $0.01 a request, so each view is cached 6 hours."""
     now = now or time.time()
     period = period if period in PERIODS else "month"
     group = group if group in GROUPS else "service"
-    key = f"aws_bill|{period}|{group}"
+    group2 = group2 if group2 in GROUPS and group2 != group else ""
+    key = f"aws_bill|{period}|{group}|{group2}"
     cached = db.col("cost_cache").find_one({"_id": key})
     if cached and now - cached["ts"] < 6 * 3600:
         return {**cached["data"], "fetched": cached["ts"]}
@@ -121,17 +122,30 @@ def aws_bill(period="month", group="service", now=None):
         ce = boto3.client("ce", region_name="us-east-1")
         no_credits = {"Not": {"Dimensions": {"Key": "RECORD_TYPE", "Values": ["Credit", "Refund"]}}}
         # charges before credits (credits would net most lines to 0)
-        r = ce.get_cost_and_usage(TimePeriod=tp, Granularity="MONTHLY", Metrics=["UnblendedCost", "UsageQuantity"],
-                                  GroupBy=[{"Type": "DIMENSION", "Key": GROUPS[group]}],
-                                  **({} if group == "type" else {"Filter": no_credits}))
-        sums = {}
-        for t in r["ResultsByTime"]:
-            for g in t["Groups"]:
-                k = g["Keys"][0] or "(none)"
-                u = sums.setdefault(k, [0.0, 0.0])
-                u[0] += float(g["Metrics"]["UnblendedCost"]["Amount"])
-                u[1] += float(g["Metrics"]["UsageQuantity"]["Amount"])
-        rows = [{"name": k, "usd": round(v[0], 2), "qty": round(v[1], 2)} for k, v in sums.items() if abs(v[0]) >= 0.005]
+        gb = [{"Type": "DIMENSION", "Key": GROUPS[group]}] + ([{"Type": "DIMENSION", "Key": GROUPS[group2]}] if group2 else [])
+        kw = {} if "type" in (group, group2) else {"Filter": no_credits}
+        sums, subs, token = {}, {}, None
+        while True:                                   # every page: all regions, all services, all usage types
+            r = ce.get_cost_and_usage(TimePeriod=tp, Granularity="MONTHLY", Metrics=["UnblendedCost", "UsageQuantity"],
+                                      GroupBy=gb, **kw, **({"NextPageToken": token} if token else {}))
+            for t in r["ResultsByTime"]:
+                for g in t["Groups"]:
+                    k = g["Keys"][0] or "(none)"
+                    cost, qty = float(g["Metrics"]["UnblendedCost"]["Amount"]), float(g["Metrics"]["UsageQuantity"]["Amount"])
+                    u = sums.setdefault(k, [0.0, 0.0])
+                    u[0] += cost
+                    u[1] += qty
+                    if group2:
+                        s2 = subs.setdefault(k, {}).setdefault(g["Keys"][1] or "(none)", [0.0, 0.0])
+                        s2[0] += cost
+                        s2[1] += qty
+            token = r.get("NextPageToken")
+            if not token:
+                break
+        rows = [{"name": k, "usd": round(v[0], 2), "qty": round(v[1], 2),
+                 "sub": sorted(({"name": n, "usd": round(x[0], 2), "qty": round(x[1], 2)} for n, x in subs.get(k, {}).items()
+                                if abs(x[0]) >= 0.005), key=lambda x: -x["usd"])}
+                for k, v in sums.items() if abs(v[0]) >= 0.005]
         rows.sort(key=lambda x: -x["usd"])
         c = ce.get_cost_and_usage(TimePeriod=tp, Granularity="MONTHLY", Metrics=["UnblendedCost"],
                                   Filter={"Dimensions": {"Key": "RECORD_TYPE", "Values": ["Credit", "Refund"]}})
@@ -142,11 +156,53 @@ def aws_bill(period="month", group="service", now=None):
         gross = sum(x["usd"] for x in rows if group != "type" or x["name"] not in ("Credit", "Refund"))
         data = {"rows": rows, "days": days, "total": round(gross, 2), "credits": round(credits, 2),
                 "paid": round(gross + credits, 2), "start": tp["Start"], "end": tp["End"], "period": period,
-                "group": group, "ok": True}
+                "group": group, "group2": group2, "ok": True}
     except Exception as e:
-        data = {"rows": [], "days": [], "total": None, "ok": False, "error": str(e)[:300], "period": period, "group": group}
+        data = {"rows": [], "days": [], "total": None, "ok": False, "error": str(e)[:300], "period": period, "group": group,
+                "group2": group2}
     db.col("cost_cache").replace_one({"_id": key}, {"_id": key, "ts": now, "data": data}, upsert=True)
     return {**data, "fetched": now}
+
+
+def credits_left(now=None):
+    """Remaining AWS credits. From the Billing API when the account allows IAM access to billing (root user:
+    Account > IAM user and role access to Billing information); otherwise from Settings: the credit total
+    you were given minus every credit AWS applied since credits_since (Cost Explorer). Cached 6 hours."""
+    now = now or time.time()
+    cached = db.col("cost_cache").find_one({"_id": "credits_left"})
+    if cached and now - cached["ts"] < 6 * 3600:
+        return cached["data"]
+    import boto3
+    data = {"source": None}
+    try:
+        acct = boto3.client("sts").get_caller_identity()["Account"]
+        start = datetime.fromtimestamp(now - 365 * 86400, timezone.utc).strftime("%Y-%m-%d")
+        r = boto3.client("billing", region_name="us-east-1").get_credits(accountId=acct, startDate=start)
+        items = r.get("credits") or r.get("Credits") or []
+        num = lambda c, *ks: next((float(v.get("amount", v) if isinstance(v, dict) else v) for k in ks
+                                   for v in [c.get(k)] if v is not None), 0.0)
+        left = [{"name": c.get("description") or c.get("name") or c.get("creditName") or "Credit",
+                 "left": num(c, "remainingAmount", "RemainingAmount", "amountRemaining", "balance"),
+                 "total": num(c, "amount", "Amount", "initialAmount", "totalAmount"),
+                 "expires": c.get("expirationDate") or c.get("ExpirationDate") or c.get("expiresAt")} for c in items]
+        data = {"source": "billing", "left": round(sum(c["left"] for c in left), 2), "credits": left}
+    except Exception as e:
+        data = {"source": None, "api_error": str(e)[:200]}
+    if data["source"] is None:
+        cfg = db.settings()
+        total, since = float(cfg.get("credits_total") or 0), str(cfg.get("credits_since") or "")
+        if total > 0 and since:
+            try:
+                end = datetime.fromtimestamp(now + 86400, timezone.utc).strftime("%Y-%m-%d")
+                c = boto3.client("ce", region_name="us-east-1").get_cost_and_usage(
+                    TimePeriod={"Start": since, "End": end}, Granularity="MONTHLY", Metrics=["UnblendedCost"],
+                    Filter={"Dimensions": {"Key": "RECORD_TYPE", "Values": ["Credit"]}})
+                used = -sum(float(t["Total"]["UnblendedCost"]["Amount"]) for t in c["ResultsByTime"])
+                data.update(source="settings", total=total, used=round(used, 2), left=round(total - used, 2), since=since)
+            except Exception as e:
+                data["error"] = str(e)[:200]
+    db.col("cost_cache").replace_one({"_id": "credits_left"}, {"_id": "credits_left", "ts": now, "data": data}, upsert=True)
+    return data
 
 
 def report():
