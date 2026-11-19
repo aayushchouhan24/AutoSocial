@@ -16,7 +16,7 @@ from pydantic import BaseModel
 
 from . import db
 from .config import CLIPS_DIR, FFMPEG
-from .events import log
+from .events import log, spawn
 from .recorder import NO_WINDOW, segments
 
 KEYS = (32, 18)            # tiny grayscale keyframes (w, h)
@@ -103,7 +103,7 @@ class StoryScanner:
             for lg in live[:n]:
                 if time.time() - self.last.get(lg, 0) >= every:
                     self.last[lg] = time.time()
-                    asyncio.create_task(self._scan(lg, cfg))
+                    spawn(self._scan(lg, cfg))
 
     async def _scan(self, lg, cfg):
         from .judge import ask

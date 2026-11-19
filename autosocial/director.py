@@ -21,7 +21,7 @@ import re
 import shutil
 import subprocess
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Literal
 
@@ -29,7 +29,7 @@ from pydantic import BaseModel
 
 from . import costs, db, longform, publisher
 from .config import CLIPS_DIR, DATA, FFMPEG, PYTHON, yt_cookie_args
-from .events import log, on_loop, publish
+from .events import log, on_loop, publish, spawn
 from .judge import COPY_RULES, _img, ask
 from .media import frame, probe, run, timeline, timeline_text
 from .transcribe import speech_language, transcribe
@@ -525,7 +525,7 @@ class Director:
         db.update("dvideos", {"status": "posting"}, status="ready")
         await asyncio.sleep(20)
         from .render import fetch_openverse_sfx
-        asyncio.create_task(asyncio.to_thread(fetch_openverse_sfx))     # grow the SFX pack once at start
+        spawn(asyncio.to_thread(fetch_openverse_sfx))     # grow the SFX pack once at start
         await asyncio.gather(self._collect_loop(), self._work_loop(), self._daily_loop())
 
     # ------------------------------------------------------------ collect
@@ -1119,7 +1119,7 @@ class Director:
         mins = int(cfg.get("dir_video_minutes", 10))
         brief = SHOWRUNNER.format(mins=mins)
         segs = {s["id"]: s for s in lib}
-        text = (f"CHANNELS TO PLAN FOR:\n" + "\n".join(
+        text = ("CHANNELS TO PLAN FOR:\n" + "\n".join(
                     f"- account_id {a['id']}: \"{a['name']}\". Recent titles: "
                     + ("; ".join(v["plan"]["title"] for v in db.find("dvideos", {"account_id": a["id"], "plan": {"$ne": None}},
                                                                      sort=[("id", -1)], limit=12)) or "none")
@@ -1403,7 +1403,6 @@ class Director:
         # videos have no word captions unless turned on in Settings
         if self.cfg().get("dir_captions", False) and ed.get("captions") and s.get("words"):
             fx["ass"] = longform.captions_ass(s["words"], a, b, work / f"cap{k}.ass")
-        fc = s.get("facecam") or {}
         ov = dict(s.get("overlays") or {})
         fc_box = s.get("facecam") or {}
         if fc_box.get("w"):                  # the face detector's webcam box is tighter than the AI's
@@ -1512,16 +1511,10 @@ class Director:
                 hfx["overlay"] = (mo["mg_title.mov"], max(0.0, (tb - ta) - 3.6))
             hp = work / "p000.mp4"
             hook_card = None if vo.get("hook") else (plan.get("hook") or "")[:70] or None
-            hd = await asyncio.to_thread(longform.part_any, mont, ta, tb, hp, *(vo.get("hook") or (None, 0)),
-                                         0.15, hook_card, credit(tseg), False, 0.22, hfx)
-            parts.append(hp)
-            done.append({"name": "Cold open", "path": str(hp), "dur": round(hd, 1)})
-            chapters.append((0.0, "Intro"))
-            t += hd
+            # every part's settings first (in order: music picks depend on the ones before), then render them all
+            # at once, spread over the worker server's free slots and this server
+            jobs = [(hp, (mont, ta, tb, hp, *(vo.get("hook") or (None, 0)), 0.15, hook_card, credit(tseg), False, 0.22, hfx))]
             for k, it in enumerate(plan["items"]):
-                per = (_now() - t0) / (k + 1)
-                self._vstage(vid, f"Rendering chapter {k + 1}/{n_items}: {it['chapter']}", 20 + 73 * k / n_items,
-                             per * (n_items - k) + 30, parts=done)
                 s = segs[it["segment_id"]]
                 narr, nl = vo.get(f"i{k}") or (None, 0.0)
                 b = it["out_t"]
@@ -1549,8 +1542,30 @@ class Director:
                 if f"mg_{k}.mov" in mo:
                     fx["overlay"] = (mo[f"mg_{k}.mov"], 0.1)
                 p = work / f"p{k + 1:03d}.mp4"
-                d = await asyncio.to_thread(longform.part_any, Path(s["path"]), a, b, p, narr, nl, 0.3,
-                                            it.get("card") or it["chapter"], credit(s), True, duck, fx)
+                jobs.append((p, (Path(s["path"]), a, b, p, narr, nl, 0.3, it.get("card") or it["chapter"], credit(s), True,
+                                 duck, fx)))
+            from . import offload
+            w = await asyncio.to_thread(lambda: db.col("workers").find_one({"_id": offload.worker()}) or {})
+            gate = asyncio.Semaphore((w.get("slots") or 0) + 2)      # worker slots + 2 here (GPU decode/encode)
+            finished = [0]
+
+            async def render_part(args):
+                async with gate:
+                    d = await asyncio.to_thread(longform.part_any, *args)
+                finished[0] += 1
+                el = _now() - t0
+                self._vstage(vid, f"Rendered {finished[0]}/{len(jobs)} parts", 20 + 73 * finished[0] / len(jobs),
+                             el / finished[0] * (len(jobs) - finished[0]) + 30)
+                return d
+            self._vstage(vid, f"Rendering {len(jobs)} parts", 20, n_items * 30 + 30)
+            durs = await asyncio.gather(*[render_part(args) for _, args in jobs])
+            hd = durs[0]
+            parts.append(hp)
+            done.append({"name": "Cold open", "path": str(hp), "dur": round(hd, 1)})
+            chapters.append((0.0, "Intro"))
+            t += hd
+            for k, (it, d) in enumerate(zip(plan["items"], durs[1:])):
+                p = jobs[k + 1][0]
                 parts.append(p)
                 done.append({"name": it["chapter"], "path": str(p), "dur": round(d, 1), "item": k})
                 bounds.append((t, t + d, k))

@@ -1,6 +1,7 @@
 """Panel login with Google. A person can use the panel only while their user record has hasAccess on
 (toggle it on the Users page, or flip `hasAccess` on the `users` collection in MongoDB).
 Emails in ADMIN_EMAILS always get access + admin rights."""
+import asyncio
 import html
 import os
 import secrets
@@ -84,7 +85,9 @@ def install(app):
         path = request.url.path
         if not ENABLED or path.startswith(OPEN_PATHS):
             return await call_next(request)
-        u = current_user(request.session)
+        hit = _cache.get(request.session.get("email") or "")
+        # a cache miss is a Mongo round trip: do it off the event loop so one slow lookup never stalls every request
+        u = hit[1] if hit and time.time() - hit[0] < 5 else await asyncio.to_thread(current_user, request.session)
         if u and u.get("hasAccess"):
             request.state.user = u
             # data/ also holds Google cookies, OAuth secrets and tokens: only media folders are served
@@ -137,7 +140,7 @@ def install(app):
         prof = info.json() if info.status_code == 200 else {}
         if not prof.get("email") or not prof.get("email_verified"):
             return _login_page("Your Google account has no verified email.")
-        u = await __import__("asyncio").to_thread(db.login_user, prof["email"], prof.get("name"),
+        u = await asyncio.to_thread(db.login_user, prof["email"], prof.get("name"),
                                                    prof.get("picture"), ADMIN_EMAILS)
         _cache.pop(u["email"], None)
         request.session.clear()

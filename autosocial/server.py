@@ -1,11 +1,10 @@
 """Web panel API + websocket."""
 import asyncio
-import json
 import time
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -537,19 +536,28 @@ EKINDS = ("footage", "reference", "image", "music", "font", "other")
 @app.put("/api/editor/{pid}/files")
 async def editor_upload(pid: int, request: Request, name: str, kind: str | None = None):
     """Raw-body upload (streamed to disk, any size): fetch(url, {method: "PUT", body: file})."""
-    p = db.find_one("eprojects", {"id": pid})
+    p = await asyncio.to_thread(db.find_one, "eprojects", {"id": pid})
     if not p:
         raise HTTPException(404)
     fn = safe_name(name)
     dest = pdir(pid) / "files" / fn
-    with open(dest, "wb") as f:
+    # disk writes happen off the event loop (in 8 MB pieces), so a big upload never stalls the panel
+    f = await asyncio.to_thread(open, dest, "wb")
+    try:
+        buf = bytearray()
         async for chunk in request.stream():
-            f.write(chunk)
+            buf += chunk
+            if len(buf) >= 8 << 20:
+                await asyncio.to_thread(f.write, bytes(buf))
+                buf.clear()
+        await asyncio.to_thread(f.write, bytes(buf))
+    finally:
+        await asyncio.to_thread(f.close)
     k = kind if kind in EKINDS else kind_of(fn)
     files = [x for x in (p.get("files") or []) if x["name"] != fn] + [{"name": fn, "kind": k, "size": dest.stat().st_size}]
     notes = {kk: vv for kk, vv in (p.get("notes") or {}).items() if kk != fn}
-    db.update("eprojects", {"id": pid}, files=files, notes=notes, updated_at=time.time(),
-              **({"style": None} if k == "reference" else {}))
+    await asyncio.to_thread(lambda: db.update("eprojects", {"id": pid}, files=files, notes=notes, updated_at=time.time(),
+                                              **({"style": None} if k == "reference" else {})))
     return {"ok": True, "name": fn, "kind": k}
 
 
@@ -678,7 +686,7 @@ async def director_collect():
             await fn()
         await asyncio.to_thread(director.collect_youtube)
         director.poke()
-    asyncio.create_task(go())
+    events.spawn(go())
     return {"ok": True}
 
 

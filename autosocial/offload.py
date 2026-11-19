@@ -82,10 +82,20 @@ def _drop(jid):
         pass
 
 
-def run(kind, args, kwargs, inputs, outputs, local, progress=None, timeout=3 * 3600):
+def has_room():
+    """A live worker with a free slot (jobs queued or running < its slots)."""
+    name = worker()
+    if not name:
+        return False
+    w = db.col("workers").find_one({"_id": name}) or {}
+    return db.col("rjobs").count_documents({"status": {"$in": ["queued", "running"]}}) < (w.get("slots") or 1)
+
+
+def run(kind, args, kwargs, inputs, outputs, local, progress=None, timeout=3 * 3600, spill=False):
     """Do `local()` on the worker if one is alive, else here. inputs/outputs: file paths (or folders for inputs)
-    the job reads/writes. Returns what the function returns."""
-    if not worker():
+    the job reads/writes. Returns what the function returns. spill=True: when the worker is full, do it here
+    instead of queueing (both servers busy at once = fastest)."""
+    if not (has_room() if spill else worker()):
         return local()
     jid = None
     try:

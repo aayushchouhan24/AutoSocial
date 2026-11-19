@@ -61,3 +61,15 @@ def log(msg: str, level: str = "info"):
     except Exception:
         pass
     publish("log", {"level": level, "msg": msg})
+
+
+_tasks: set = set()
+
+
+def spawn(coro):
+    """Start a background task and keep a reference to it: asyncio holds tasks weakly, so a bare
+    create_task() can be garbage-collected before it finishes."""
+    t = asyncio.ensure_future(coro)
+    _tasks.add(t)
+    t.add_done_callback(_tasks.discard)
+    return t

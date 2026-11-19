@@ -5,7 +5,6 @@ Backup:  official YouTube Data API liveChatMessages, polled every ~2.5 min with 
          login (free, ~5 quota points per poll). Used automatically when yt-dlp produces nothing.
 Messages go into the same detector as Twitch chat, so YouTube streams get chat velocity / mood / "clip it".
 """
-import asyncio
 import json
 import subprocess
 import sys

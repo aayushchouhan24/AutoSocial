@@ -5,7 +5,7 @@ import time
 
 import websockets
 
-from .events import log
+from .events import log, spawn
 
 IRC_URL = "wss://irc-ws.chat.twitch.tv:443"
 
@@ -65,7 +65,7 @@ class ChatClient:
 
     def _handle(self, line):
         if line.startswith("PING"):
-            asyncio.ensure_future(self._send(line.replace("PING", "PONG", 1)))
+            spawn(self._send(line.replace("PING", "PONG", 1)))
             return
         try:
             tags, prefix, parts, text = _parse(line)

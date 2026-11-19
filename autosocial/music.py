@@ -8,7 +8,6 @@ import json
 import random
 import re
 import subprocess
-from pathlib import Path
 
 from .config import DATA, FFMPEG, PYTHON, yt_cookie_args
 from .events import log

@@ -130,11 +130,11 @@ def build_ass(words, plan, layout, channel, dur, cfg, cards=()):
         "MarginR, MarginV, Encoding",
         (f"Style: Cap,{font},98,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,8,4,5,60,60,0,1"
          if cfg.get("caption_style", "clean") == "karaoke" else
-         f"Style: Cap,Montserrat ExtraBold,70,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,5,2,5,80,80,0,1"),
+         "Style: Cap,Montserrat ExtraBold,70,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,5,2,5,80,80,0,1"),
         f"Style: Hook,{font},80,&H00101010,&H00101010,&H0000E5FF,&H0000E5FF,-1,0,0,0,100,100,0,0,3,20,0,8,60,60,0,1",
-        f"Style: Ctx,Montserrat ExtraBold,44,&H00FFFFFF,&H00FFFFFF,&H40000000,&H40000000,-1,0,0,0,100,100,0,0,3,14,0,8,70,70,0,1",
+        "Style: Ctx,Montserrat ExtraBold,44,&H00FFFFFF,&H00FFFFFF,&H40000000,&H40000000,-1,0,0,0,100,100,0,0,3,14,0,8,70,70,0,1",
         f"Style: Card,{font},66,&H00101010,&H00101010,&H00FFFFFF,&H00FFFFFF,-1,0,0,0,100,100,2,0,3,18,0,5,60,60,0,1",
-        f"Style: Credit,Montserrat ExtraBold,34,&H50FFFFFF,&H50FFFFFF,&H90000000,&H00000000,-1,0,0,0,100,100,0,0,1,3,0,2,60,60,70,1",
+        "Style: Credit,Montserrat ExtraBold,34,&H50FFFFFF,&H50FFFFFF,&H90000000,&H00000000,-1,0,0,0,100,100,0,0,1,3,0,2,60,60,70,1",
         "", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
     overlays = bool(cfg.get("text_overlays", False))       # off = captions only, no hook/context/credit text

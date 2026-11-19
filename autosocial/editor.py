@@ -24,7 +24,7 @@ from pydantic import BaseModel
 from . import costs, db, longform, scenes, storage
 from . import finish as finish_mod
 from .config import DATA, FFMPEG, PYTHON, yt_cookie_args
-from .events import log, on_loop, publish
+from .events import log, on_loop, publish, spawn
 from .judge import _img, ask
 from .media import frame, probe, run
 
@@ -211,7 +211,7 @@ class Editor:
     async def run(self):
         db.update("eprojects", {"status": {"$in": ["ingesting", "planning", "rendering"]}}, status="queued")
         from . import music as music_mod
-        asyncio.create_task(asyncio.to_thread(music_mod.ensure_cinematic))      # story/emotional score, once
+        spawn(asyncio.to_thread(music_mod.ensure_cinematic))      # story/emotional score, once
         while True:
             p = db.find_one("eprojects", {"status": "queued"}, sort=[("updated_at", 1)])
             if p:
@@ -388,36 +388,40 @@ class Editor:
         elif plan.get("music") == "auto" and plan.get("music_mood") != "none":
             track = music_mod.pick(plan.get("music_mood") or "inspiring")
         made = await self._scenes(pid, p, plan, scene_ix, size, work, cfg) if scene_ix else {}
-        mpos = 0.0
-        parts = []
-        for k, s in enumerate(plan["shots"]):
-            _stage(pid, f"Rendering shot {k + 1}/{len(plan['shots'])}", 70 + 18 * k / len(plan["shots"]))
-            if not s.get("file"):                          # generated scene: its video + voiceover + music
-                video, voice = made[k]
-                dur = probe(video)["duration"]
-                out = work / f"p{k:03d}.mp4"
-                await asyncio.to_thread(_scene_part, video, voice, None, out)
-                parts.append(out)
-                continue
-            src = d / "files" / s["file"]
-            a, b = s["in_t"], s["out_t"]
-            if names[s["file"]]["kind"] == "image":           # still image -> slow push-in clip
-                src = work / f"img{k}.mp4"
-                await asyncio.to_thread(_image_clip, d / "files" / s["file"], src, b - a)
-                a, b = 0.0, b - a
-            fx = {"nofade": True, "grade": True,
-                  "zooms": [(z - a, z - a + 1.2, 0.5, 0.5, 1.3) for z in s.get("zoom_at", []) if a <= z < b][:2],
-                  "popups": [(q["t"] - a, q["t"] - a + 1.8, q["text"]) for q in s.get("popups", []) if a <= q["t"] < b],
-                  "sfx": [(h["t"] - a, h["kind"], 0.55) for h in s.get("sfx", []) if a <= h["t"] < b]}
-            if f"mg_{k}.mov" in mo:
-                fx["overlay"] = (mo[f"mg_{k}.mov"], 0.1)
-            if k == 0 and "mg_title.mov" in mo:
-                fx["overlay"] = (mo["mg_title.mov"], 0.2)
-            out = work / f"p{k:03d}.mp4"
-            await asyncio.to_thread(longform.part, src, a, b, out, None, 0, 0.3, None, None, False, 0.16, fx)
-            if not s.get("keep_audio", True):
-                fx["mute"] = True
-            parts.append(out)
+        # every shot is independent: render them all at once (footage parts spill over to the worker server)
+        n_shots = len(plan["shots"])
+        parts = [work / f"p{k:03d}.mp4" for k in range(n_shots)]
+        gate = asyncio.Semaphore(4)
+        finished = [0]
+
+        async def shot_part(k, s):
+            async with gate:
+                out = parts[k]
+                if not s.get("file"):                          # generated scene: its video + voiceover
+                    video, voice = made[k]
+                    await asyncio.to_thread(_scene_part, video, voice, None, out)
+                else:
+                    src = d / "files" / s["file"]
+                    a, b = s["in_t"], s["out_t"]
+                    if names[s["file"]]["kind"] == "image":           # still image -> slow push-in clip
+                        src = work / f"img{k}.mp4"
+                        await asyncio.to_thread(_image_clip, d / "files" / s["file"], src, b - a)
+                        a, b = 0.0, b - a
+                    fx = {"nofade": True, "grade": True,
+                          "zooms": [(z - a, z - a + 1.2, 0.5, 0.5, 1.3) for z in s.get("zoom_at", []) if a <= z < b][:2],
+                          "popups": [(q["t"] - a, q["t"] - a + 1.8, q["text"]) for q in s.get("popups", []) if a <= q["t"] < b],
+                          "sfx": [(h["t"] - a, h["kind"], 0.55) for h in s.get("sfx", []) if a <= h["t"] < b]}
+                    if f"mg_{k}.mov" in mo:
+                        fx["overlay"] = (mo[f"mg_{k}.mov"], 0.1)
+                    if k == 0 and "mg_title.mov" in mo:
+                        fx["overlay"] = (mo["mg_title.mov"], 0.2)
+                    if not s.get("keep_audio", True):
+                        fx["mute"] = True
+                    await asyncio.to_thread(longform.part_any, src, a, b, out, None, 0, 0.3, None, None, False, 0.16, fx)
+            finished[0] += 1
+            _stage(pid, f"Rendered shot {finished[0]}/{n_shots}", 70 + 18 * finished[0] / n_shots)
+        _stage(pid, f"Rendering {n_shots} shots", 70)
+        await asyncio.gather(*[shot_part(k, s) for k, s in enumerate(plan["shots"])])
         if plan.get("end_card") and "mg_end.mov" in mo and plan["shots"][-1].get("file"):
             still = await asyncio.to_thread(frame, parts[-1], max(0, probe(parts[-1])["duration"] - 0.5), work / "still.jpg", 1920)
             op = work / "p999.mp4"

@@ -9,7 +9,6 @@ Heuristic checks come from installed skills: hookscore.py (yt-script), title.py 
 no-ai-slop word list. They are signals for the critic, not the verdict.
 """
 import importlib.util
-import re
 from pathlib import Path
 from typing import List, Literal, Optional
 

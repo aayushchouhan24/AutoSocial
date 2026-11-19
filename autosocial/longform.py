@@ -461,9 +461,9 @@ def motion_batch(items, work: Path, concurrency=4):
 
 
 def part_any(*args):
-    """part() on the worker server when one is alive (main keeps its CPU for live work), else here."""
+    """part() on the worker server while it has a free slot, else here: parts rendered in parallel spread over both."""
     from . import offload
-    return offload.run("part", args, {}, offload.files_in(args), [args[3]], lambda: part(*args))
+    return offload.run("part", args, {}, offload.files_in(args), [args[3]], lambda: part(*args), spill=True)
 
 
 def _motion_batch_here(items, work: Path, concurrency=4):
@@ -535,8 +535,8 @@ def thumbnail(src: Path, t: float, text: str, out: Path, face=None):
     l1, l2 = " ".join(words[:half]), " ".join(words[half:])
     fs = 118 if max(len(l1), len(l2)) <= 10 else 96
     tmp = out.with_name(out.stem + "_t")
-    base = (f"scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,"
-            f"eq=contrast=1.14:saturation=1.45:brightness=0.02,unsharp=5:5:0.9,vignette=PI/4.5")
+    base = ("scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,"
+            "eq=contrast=1.14:saturation=1.45:brightness=0.02,unsharp=5:5:0.9,vignette=PI/4.5")
     txt = (f"drawtext=fontfile='{_font(FONT)}':textfile='{_txt(tmp.with_name(tmp.name + '_1.txt'), l1)}':expansion=none:"
            f"fontsize={fs}:fontcolor=white:borderw=12:bordercolor=black:shadowx=6:shadowy=6:shadowcolor=black@0.6:"
            f"x=50:y=h-{2 * fs + 90}")

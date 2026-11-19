@@ -66,12 +66,25 @@ scp -q -i "$KEY" -o BatchMode=yes "$TMP/del" "ubuntu@$IP:/tmp/autosocial-deploy.
 REQ=0; printf '%s\n' "${CHANGED[@]}" | grep -qx requirements.txt && REQ=1
 
 NPM=0; printf '%s\n' "${CHANGED[@]}" | grep -qx motion/package.json && NPM=1
-"${SSH[@]}" "REQ=$REQ NPM=$NPM SHA=$NEW bash -s" <<'REMOTE'
+"${SSH[@]}" "REQ=$REQ NPM=$NPM SHA=$NEW DEPLOY_NOW=${DEPLOY_NOW:-0} DEPLOY_WAIT=${DEPLOY_WAIT:-1500} bash -s" <<'REMOTE'
 set -euo pipefail
 cd /home/ubuntu/autosocial/app
 B=~/autosocial/deploy-backups/$(date +%Y%m%d-%H%M%S); mkdir -p "$B"
 cat /tmp/autosocial-deploy.list /tmp/autosocial-deploy.del | grep -v '^$' | while read -r f; do
   if [ -f "$f" ]; then mkdir -p "$B/$(dirname "$f")"; cp -p "$f" "$B/$f"; fi; done
+# a restart throws away a running Editor/Director render (it restarts from scratch): wait for them to finish,
+# up to DEPLOY_WAIT seconds (default 25 min). DEPLOY_NOW=1 skips the wait.
+if [ "${DEPLOY_NOW:-0}" != 1 ]; then
+  for i in $(seq 1 $(( ${DEPLOY_WAIT:-1500} / 20 ))); do
+    BUSY=$(/home/ubuntu/autosocial/venv/bin/python -c "
+from autosocial import db
+print(db.col('eprojects').count_documents({'status': {'\$in': ['ingesting', 'planning', 'rendering']}})
+      + db.col('dvideos').count_documents({'status': {'\$in': ['voicing', 'rendering']}}))" 2>/dev/null || echo 0)
+    [ "$BUSY" = 0 ] && break
+    [ "$i" = 1 ] && echo "waiting for $BUSY running Editor/Director render(s) to finish before restarting..."
+    sleep 20
+  done
+fi
 sudo systemctl stop autosocial
 tar xzf /tmp/autosocial-deploy.tgz
 grep -v '^$' /tmp/autosocial-deploy.del | while read -r f; do rm -f "$f"; done || true

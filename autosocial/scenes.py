@@ -186,6 +186,19 @@ def check(code: str):
         raise ValueError(f"{bad.group(0)!r} is not allowed in a scene")
     if "export default" not in code:
         raise ValueError("the scene must `export default` a component")
+    for blk in re.findall(r"<World\b.*?</World>", code, re.S):     # HTML inside the 3D canvas crashes the render (R3F)
+        m = _HTML_IN_3D.search(blk)
+        if m:
+            raise ValueError(f"<{m.group(1)}> is inside <World>: only 3D kit parts and three.js elements may go inside "
+                             "<World>; put HTML, text, Caption, Title and 2D kit parts after </World> as siblings")
+
+
+_HTML_IN_3D = re.compile(r"<(div|span|p|h[1-6]|img|svg|AbsoluteFill|Caption|Title|Bubble|Sky|Stickman|Kid|Sequence(?![^>]*layout=\"none\"))\b")
+
+
+def is_3d(code: str) -> bool:
+    """Scenes drawn with three.js need a GPU to render fast; flat 2D scenes render fine on any CPU."""
+    return bool(re.search(r"<World\b|<ThreeCanvas\b|@react-three/fiber|from\s*[\"']three[\"']", code or ""))
 
 
 def _strip(code: str) -> str:
@@ -212,12 +225,45 @@ def write_scene(shot, look, ctx, size, cfg, error=None, prev=None):
     if error:
         text += f"\n\nYOUR PREVIOUS CODE FAILED. Fix it (keep the idea, simplify if needed).\nERROR:\n{error}\n\nCODE:\n{prev}"
     code = _strip(ask(sys, [{"type": "text", "text": text}], SceneCode, cfg).parsed_output.code)
-    check(code)
+    try:
+        check(code)
+    except ValueError as e:                   # one quick rewrite before the scene is given up as a title card
+        fix = f"\n\nYOUR CODE BREAKS A RULE. Fix it (keep the idea).\nERROR:\n{e}\n\nCODE:\n{code}"
+        code = _strip(ask(sys, [{"type": "text", "text": text + fix}], SceneCode, cfg).parsed_output.code)
+        check(code)
     return code
 
 
+def _render_batch(job_dir: Path, public: Path, size, batch, codes, work: Path, progress):
+    """Render scenes split by what they need: 3D scenes on this server's GPU, flat 2D scenes on the worker server
+    (when one is alive) at the same time. Without a worker (or a GPU here) it is one render, as before."""
+    from . import media, offload
+    here = lambda b: _node_render(job_dir, public, size, b, work, progress)
+    if offload.REMOTION_OFF or not media.has_gpu():
+        away = list(batch)
+    elif offload.worker():
+        away = [s for s in batch if not is_3d(codes[int(s["id"][1:])])]
+    else:
+        away = []
+    local = [s for s in batch if s not in away]
+    if not away:
+        return here(local)
+
+    def remote():
+        inputs = [job_dir / f"{s['id']}.tsx" for s in away] + [public]
+        return offload.run("scenes", (job_dir, public, size, away, work), {}, inputs, [s["out"] for s in away],
+                           lambda: here(away), progress=progress)
+    if not local:
+        return remote()
+    with ThreadPoolExecutor(1) as ex:
+        fut = ex.submit(contextvars.copy_context().run, remote)
+        a = here(local)
+        b = fut.result()
+    return {"done": a.get("done", []) + b.get("done", []), "failed": a.get("failed", []) + b.get("failed", [])}
+
+
 def _node_render(job_dir: Path, public: Path, size, scenes, work: Path, progress=lambda m: None, stall=480):
-    job = work / "gen_job.json"
+    job = work / f"gen_job_{uuid.uuid4().hex[:6]}.json"     # own file: two renders of one edit can run at once
     job.write_text(json.dumps({"dir": str(job_dir.relative_to(MOTION_DIR)), "public": str(public), "width": size[0],
                                "height": size[1], "fps": 30, "concurrency": 4,
                                "scenes": [{"id": s["id"], "seconds": s["seconds"], "out": str(s["out"])} for s in scenes]}))
@@ -228,7 +274,7 @@ def _node_render(job_dir: Path, public: Path, size, scenes, work: Path, progress
                          stderr=subprocess.PIPE, text=True, bufsize=1)
     err = []
     threading.Thread(target=lambda: err.extend(p.stderr), daemon=True).start()
-    seen, last, final = [time.time()], [], None
+    seen, final = [time.time()], None
     watchdog = threading.Thread(target=_watch, args=(p, seen, stall), daemon=True)
     watchdog.start()
     for line in p.stdout:
@@ -241,6 +287,7 @@ def _node_render(job_dir: Path, public: Path, size, scenes, work: Path, progress
         else:
             final = j
     p.wait()
+    job.unlink(missing_ok=True)
     if final is None:
         done = [s["id"] for s in scenes if Path(s["out"]).exists()]
         why = "stopped: no progress for a long time (server busy or scene too heavy)" if seen[0] < 0 else               f"scene renderer crashed: {''.join(err)[-600:]}"
@@ -295,11 +342,7 @@ def render(shots, look, ctx, size, work: Path, cfg, progress=lambda m: None):
                     codes[i] = _card_code(shots[i], look)
                 (job_dir / f"S{i}.tsx").write_text(codes[i], encoding="utf8")
             progress(["Rendering the scenes", "Fixing scenes that failed", "Rendering simple versions of failed scenes"][rnd])
-            batch = [shots[i] for i in todo]
-            from . import offload
-            here = lambda: _node_render(job_dir, public, size, batch, work, progress)
-            res = offload.run("scenes", (job_dir, public, size, batch, work), {}, [job_dir, public], [s["out"] for s in batch],
-                              here, progress=progress) if offload.REMOTION_OFF else here()
+            res = _render_batch(job_dir, public, size, [shots[i] for i in todo], {i: codes[i] for i in todo}, work, progress)
             errs = {f["id"]: f["error"] for f in res.get("failed", [])}
             if errs:
                 log(f"editor: {len(errs)} scene(s) failed (round {rnd + 1}): {next(iter(errs.values()))[:200]}", "warn")

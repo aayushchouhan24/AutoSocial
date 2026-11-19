@@ -15,6 +15,8 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const job = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 const dir = path.resolve(here, job.dir);
+// own entry + bundle per job file, so two renders of one scene folder (main GPU + worker) never collide
+const tag = path.basename(process.argv[2], ".json");
 const done = [], failed = [];
 const fail = (id, e) => failed.push({ id, error: String(e?.message ?? e).replace(/\x1b\[[0-9;]*m/g, "").slice(0, 1500) });
 
@@ -29,7 +31,7 @@ for (const s of job.scenes) {
 
 // 2) one bundle for all scenes; if it breaks, find the scenes that break it
 const entry = (scenes) => {
-  const f = path.join(dir, "index.tsx");
+  const f = path.join(dir, `index_${tag}.tsx`);
   fs.writeFileSync(f, `import React from "react";
 import { Composition, registerRoot } from "remotion";
 ${scenes.map(s => `import ${s.id} from "./${s.id}";`).join("\n")}
@@ -40,7 +42,7 @@ registerRoot(Root);
 `);
   return f;
 };
-const pack = (scenes) => bundle({ entryPoint: entry(scenes), publicDir: job.public, outDir: path.join(dir, "_bundle") });
+const pack = (scenes) => bundle({ entryPoint: entry(scenes), publicDir: job.public, outDir: path.join(dir, `_bundle_${tag}`) });
 let serveUrl = null;
 if (ok.length) {
   try { serveUrl = await pack(ok); } catch (e) {
@@ -53,7 +55,8 @@ if (ok.length) {
   }
 }
 
-// 3) render each scene (muted H.264; audio is added later by the editor)
+// 3) render each scene (muted H.264; audio is added later by the editor). The file is re-encoded by the editor
+//    anyway, so encode it the cheapest way (ultrafast, high quality) and spend the CPU on drawing frames
 const todo = serveUrl ? ok : [];
 for (const [n, s] of todo.entries()) {
   try {
@@ -66,7 +69,7 @@ for (const [n, s] of todo.entries()) {
           console.log(JSON.stringify({ progress: s.id, n: n + 1, of: todo.length, frames: renderedFrames, total: composition.durationInFrames }));
         }
       },
-      composition, serveUrl, inputProps: {}, outputLocation: s.out, codec: "h264", crf: 18, x264Preset: "veryfast", muted: true,
+      composition, serveUrl, inputProps: {}, outputLocation: s.out, codec: "h264", crf: 16, x264Preset: "ultrafast", muted: true,
       imageFormat: "jpeg", jpegQuality: 92, pixelFormat: "yuv420p", concurrency: job.concurrency ?? 4,
       timeoutInMilliseconds: 120000, chromiumOptions: { gl: process.env.MOTION_GL || "swangle" },
     });
