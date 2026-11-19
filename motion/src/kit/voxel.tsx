@@ -389,7 +389,7 @@ export const World: React.FC<{ cam?: [number, number, number, number][]; look?: 
 // fog never swallows the subject: whatever the density, the look target stays clearly visible
 const FogCtl: React.FC<{ color: string; density?: number; dist?: number }> = ({ color, density, dist = 0 }) => {
   const d = Math.max(0, Math.min(1, density ?? 0));
-  const near = Math.max(30 * (1 - d) + 0.5 * d, dist * 0.45), far = Math.max(110 * (1 - d) + 7 * d, dist * 2.2, near + 6);
+  const near = Math.max(30 * (1 - d) + 0.5 * d, dist * 0.9), far = Math.max(110 * (1 - d) + 7 * d, dist * 3, near + 8);
   return <fog attach="fog" args={[color, near, far]} />;
 };
 // spring-arm camera (as in games): if a wall, building, block or tree stands between the subject and the camera,
