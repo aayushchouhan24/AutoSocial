@@ -240,8 +240,10 @@ async def moment_action(mid: int, action: str):
         if not m.get("render_path"):
             raise HTTPException(400, "not rendered yet")
         db.update_moment(mid, status="approved")
-    elif action == "reject":
-        db.update_moment(mid, status="dismissed")
+    elif action == "reject":             # cancel: never post it (pending uploads too); cleanup deletes the files
+        db.update_moment(mid, status="dismissed", error="removed by you")
+        db.update("posts", {"moment_id": mid, "status": "scheduled"}, status="failed", error="cancelled")
+        events.publish("posts", None)
     elif action in ("rerender", "improve"):
         if not m.get("judge"):
             raise HTTPException(400, "not judged yet")

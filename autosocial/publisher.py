@@ -10,6 +10,7 @@ on every enabled account.
 """
 import asyncio
 import json
+import re
 import os
 import shutil
 import time
@@ -328,7 +329,7 @@ def pool(acc_id=None, cfg=None):
     rows = db.find("moments", {"status": {"$in": ["approved", "scheduled", "posted"]}, "render_path": {"$ne": None},
                                "created_at": {"$gt": cutoff}},
                    fields=["channel", "title", "thumb_path", "virality", "judge", "created_at", "updated_at", "status",
-                           "render_path"])
+                           "render_path", "peak_ts"])
     # a clip whose video is gone (deleted, or lost with a server) can never post: skip it, or it eats every slot
     rows = [r for r in rows if Path(r["render_path"]).exists()]
     if acc_id is not None:
@@ -471,6 +472,42 @@ def autopilot_promote(cfg):
             publish("moment", {"id": m["id"], "status": "rejected"})
 
 
+def _similar(a, b):
+    """Same moment twice: same stream within 5 minutes, or mostly the same title words."""
+    if a["channel"] == b["channel"] and a.get("peak_ts") and b.get("peak_ts") and abs(a["peak_ts"] - b["peak_ts"]) < 300:
+        return True
+    wa, wb = ({w for w in re.findall(r"[a-z0-9']+", (m.get("title") or "").lower()) if len(w) > 2} for m in (a, b))
+    return len(wa) >= 3 and len(wb) >= 3 and len(wa & wb) / len(wa | wb) >= 0.6
+
+
+def prune_queue(cfg):
+    """Keep the waiting queue small and varied: delete near-duplicates (keep the better one), the lowest scorers
+    beyond queue_max, and, once the queue is strong, everything under queue_low_score. Clips with an upload in
+    progress are never touched. Removed clips' files are deleted by the cleanup loop."""
+    rows = [r for r in pool(None, cfg) if r["status"] == "approved"]       # best first
+    keep, drop = [], {}
+    for r in rows:
+        twin = next((k for k in keep if _similar(r, k)), None)
+        if twin:
+            drop[r["id"]] = f"similar to #{twin['id']}"
+        else:
+            keep.append(r)
+    high = sum(1 for r in keep if r["rank"] >= float(cfg.get("all_channels_min_score", 75)))
+    cap = int(cfg.get("queue_max", 30))
+    if high >= cap / 2:
+        for r in keep:
+            if r["rank"] < float(cfg.get("queue_low_score", 70)):
+                drop[r["id"]] = f"score {r['rank']:.0f}: {high} better clips waiting"
+    for r in [k for k in keep if k["id"] not in drop][cap:]:
+        drop[r["id"]] = f"queue full ({cap} better clips waiting)"
+    for mid, why in drop.items():
+        db.update_moment(mid, status="dismissed", error=why)
+        publish("moment", {"id": mid, "status": "dismissed"})
+    if drop:
+        log(f"queue: removed {len(drop)} clip(s) (duplicates, over {cap}, or low score)")
+    return drop
+
+
 def queue_post(mid, acc, when=None):
     pid = db.insert("posts", dict(moment_id=mid, account_id=acc["id"], platform=acc["platform"],
                                   scheduled_at=when or time.time(), status="scheduled", created_at=time.time()))
@@ -503,6 +540,7 @@ class Scheduler:
 
     def _plan(self, cfg, now):
         autopilot_promote(cfg)
+        prune_queue(cfg)
         for a in accounts(enabled_only=True):
             if a["platform"] == "export":         # export folder gets every approved clip right away
                 for m in pool(a["id"], cfg):

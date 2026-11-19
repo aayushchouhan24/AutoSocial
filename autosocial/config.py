@@ -156,6 +156,8 @@ DEFAULT_SETTINGS = {
     "auto_approve": True,            # autopilot: no manual approval needed
     "auto_approve_min_confidence": 0.85,
     "max_clip_age_hours": 24,
+    "queue_max": 30,                 # waiting clips kept; the lowest-scoring extras are deleted
+    "queue_low_score": 70,           # once half the queue scores all_channels_min_score+, clips under this are deleted
     "all_channels_min_score": 75,    # clips this good post to EVERY channel (others: one channel each)        # don't post clips older than this (hype fades)
     # --- analysis
     "dead_air_cut": True,            # auto-remove silent, static gaps inside a clip

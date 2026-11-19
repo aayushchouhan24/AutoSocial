@@ -223,7 +223,7 @@ async function loadReview() {
     try { await api(`/api/moments/${b.dataset.postto}/post_to/${b.dataset.acc}`, { method: "POST" }); toast(`Posting to ${acc.name}.`); }
     finally { loadReview(); }
   });
-  $$("[data-remove]").forEach(b => b.onclick = async () => { await api(`/api/moments/${b.dataset.remove}/reject`, { method: "POST" }); toast("Removed."); loadReview(); });
+  $$("[data-remove]").forEach(b => b.onclick = async () => { if (!confirm("Remove this clip? It won't be posted and its video is deleted.")) return; await api(`/api/moments/${b.dataset.remove}/reject`, { method: "POST" }); toast("Removed."); loadReview(); });
   $$("[data-details]").forEach(b => b.onclick = () => { const d = $("#vd-" + b.dataset.details); d.hidden = !d.hidden; });
 }
 
@@ -295,7 +295,7 @@ function qRow(m, accs, i, below) {
         <div class="muted sm">${esc(m.channel)} · ${ago(m.created_at)}${below && m.error ? ` · <span title="${esc(m.error)}">${esc(m.error.slice(0, 90))}</span>` : ""}</div></div>
       ${sc != null ? `<span class="badge ${sc >= 80 ? "ok" : sc >= 60 ? "info" : "warn"}">score ${Math.round(sc)}</span>` : "<span></span>"}
       <select class="input sm" data-qacc="${m.id}" style="height:28px;max-width:190px">${opts}</select>
-      <div class="row" style="justify-content:flex-end;gap:6px">${m.video_url ? `<button class="btn sm ghost" data-qplay="${m.video_url}">Watch</button>` : ""}<button class="btn sm outline" data-qpost="${m.id}">Post</button></div></div>`;
+      <div class="row" style="justify-content:flex-end;gap:6px">${m.video_url ? `<button class="btn sm ghost" data-qplay="${m.video_url}">Watch</button>` : ""}<button class="btn sm outline" data-qpost="${m.id}">Post</button><button class="btn sm ghost" data-qdel="${m.id}" title="Delete this clip">Remove</button></div></div>`;
 }
 function autopilotHtml(ap, below) {
   const accs = ap.accounts;
@@ -329,6 +329,7 @@ async function loadSchedule() {
       b.disabled = true; b.textContent = "Posting...";
       try { await api(`/api/moments/${b.dataset.qpost}/post_to/${sel.value}`, { method: "POST" }); toast(`Posting to ${name}.`); } finally { loadSchedule(); }
     });
+    $$("[data-qdel]").forEach(b => b.onclick = async () => { if (!confirm("Remove this clip? It won't be posted and its video is deleted.")) return; await api(`/api/moments/${b.dataset.qdel}/reject`, { method: "POST" }); toast("Removed."); loadSchedule(); });
   };
   if (!rows.length) { $("#schedule").innerHTML = head + `<div class="empty"><b>No posts yet</b>Posted clips show up here.</div>`; bindQ(); return; }
   const upcoming = rows.filter(p => p.status === "scheduled" || p.status === "posting").sort((a, b) => a.scheduled_at - b.scheduled_at);
@@ -811,6 +812,8 @@ const SMETA = [
     ["auto_approve", "Autopilot on", "Off means every clip waits for you in Review"],
     ["max_clip_age_hours", "Max clip age (hours)", "Older clips are never auto-posted"],
     ["all_channels_min_score", "Post to all channels at score", "Clips this good go to every channel; others go to one"],
+    ["queue_max", "Max clips waiting", "Keep at most this many; the lowest-scoring extras are deleted. Near-duplicates are always deleted"],
+    ["queue_low_score", "Drop below this when the queue is strong", "Once half the queue scores at or above 'Post to all channels', clips under this are deleted"],
     ["auto_approve_min_confidence", "Min judge confidence", "Only used if the critic didn't run"]]],
   ["Director (long videos)", "One long video per YouTube channel per day from the best stream and gameplay moments, with an English AI voiceover. Strong moments also become Shorts.", [
     ["dir_enabled", "Director on", ""], ["dir_auto_post", "Post long videos without approval", "Off: they wait as drafts until you click Approve"], ["dir_post_time", "Posting time (UTC)", "14:30 UTC = 20:00 IST. Planned 5 hours before."],
