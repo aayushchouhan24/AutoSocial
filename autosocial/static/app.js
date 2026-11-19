@@ -553,40 +553,42 @@ async function loadEditor() {
   const p = await api(`/api/editor/${EPID}`);
   const busy = EBUSY.includes(p.status);
   const plan = p.plan || {};
-  const files = (p.files || []).map(f => `<div class="post" style="grid-template-columns:minmax(0,1fr) auto auto auto">
-      <div style="min-width:0"><div class="t">${esc(f.name)}</div><div class="muted xs">${fmtSize(f.size || 0)}${p.notes && p.notes[f.name] ? " · " + esc((p.notes[f.name].summary || "").slice(0, 110)) : ""}</div></div>
-      <select class="input sm" data-ekind="${esc(f.name)}" style="height:28px">${EKINDS.map(k => `<option ${k === f.kind ? "selected" : ""}>${k}</option>`).join("")}</select>
+  const files = (p.files || []).map(f => `<div class="efile">
+      <div class="efile-ic">${esc((f.kind || "?").slice(0, 3).toUpperCase())}</div>
+      <div style="min-width:0"><div class="t">${esc(f.name)}</div><div class="muted xs truncate">${fmtSize(f.size || 0)}${p.notes && p.notes[f.name] ? " · " + esc((p.notes[f.name].summary || "").slice(0, 110)) : ""}</div></div>
+      <select class="input sm" data-ekind="${esc(f.name)}" aria-label="File type">${EKINDS.map(k => `<option ${k === f.kind ? "selected" : ""}>${k}</option>`).join("")}</select>
       ${f.url && f.kind !== "font" ? `<a class="btn sm ghost" href="${f.url}" target="_blank">Open</a>` : "<span></span>"}
-      <button class="btn sm ghost" data-edel="${esc(f.name)}">Remove</button></div>`).join("");
+      <button class="btn sm ghost" data-edel="${esc(f.name)}" aria-label="Remove ${esc(f.name)}">Remove</button></div>`).join("");
   const shots = (plan.shots || []).map((s, i) => `<li><b>${esc(s.file)}</b> <span class="muted xs">${s.in_t}s-${s.out_t}s${s.keep_audio ? "" : " · muted"}</span>${s.card ? ` · “${esc(s.card)}”` : ""}${(s.sfx || []).length ? ` · <span class="xs muted">${s.sfx.map(h => h.kind).join(", ")}</span>` : ""}</li>`).join("");
   $("#editor").innerHTML = `
-    <div class="toolbar"><button class="btn sm ghost" id="e-back">← All edits</button>
-      <input class="input" id="e-name" value="${esc(p.name)}" style="max-width:320px">
-      <button class="btn sm ghost" id="e-delete">Delete project</button></div>
+    <div class="etop"><button class="btn sm ghost" id="e-back">← All edits</button>
+      <input class="input etitle" id="e-name" value="${esc(p.name)}" aria-label="Project name">
+      <button class="btn sm danger" id="e-delete">Delete project</button></div>
     <div class="editor-grid">
       <div>
-        <div class="card"><h2 style="margin:0 0 8px">1. Footage, references and assets</h2>
+        <div class="card"><div class="estep"><span>1</span><div><h2>Footage, references and assets</h2><p class="muted sm">Videos, images, music and fonts. Set each file's type; mark style examples as "reference".</p></div></div>
           <label class="edrop" id="e-drop"><input type="file" id="e-files" multiple hidden>
-            <b>Drop files here</b><span class="muted sm">or click to choose. Videos, images, music, fonts. Mark reference videos as "reference".</span></label>
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
+            <b>Drop files here</b><span class="muted sm">or click to choose</span></label>
           <div id="e-up"></div>
-          <div class="card flush" style="margin-top:10px">${files || `<div class="post"><div class="muted sm">No files yet.</div></div>`}</div>
+          ${files ? `<div class="efiles">${files}</div>` : ""}
         </div>
-        <div class="card"><h2 style="margin:0 0 8px">2. References and guidelines</h2>
-          <label class="label">Reference links (YouTube, Twitch, any video URL), one per line</label>
-          <textarea class="input" id="e-links" rows="3" style="height:auto">${esc((p.links || []).join("\n"))}</textarea>
-          <label class="label" style="margin-top:10px">Editing guidelines (style, fonts, colours, do's and don'ts)</label>
-          <textarea class="input" id="e-guide" rows="5" style="height:auto">${esc(p.guide || "")}</textarea>
+        <div class="card"><div class="estep"><span>2</span><div><h2>References and guidelines</h2><p class="muted sm">Optional. Videos to copy the style of, and rules the edit must follow.</p></div></div>
+          <label class="label" for="e-links">Reference links, one per line</label>
+          <textarea class="input efull" id="e-links" rows="3" placeholder="https://youtube.com/watch?v=...">${esc((p.links || []).join("\n"))}</textarea>
+          <label class="label" for="e-guide">Editing guidelines</label>
+          <textarea class="input efull" id="e-guide" rows="5" placeholder="Style, fonts, colours, do's and don'ts">${esc(p.guide || "")}</textarea>
         </div>
       </div>
-      <div>
-        <div class="card"><h2 style="margin:0 0 8px">3. What should the AI make?</h2>
-          <textarea class="input" id="e-prompt" rows="5" style="height:auto" placeholder="e.g. A 45 second hype edit of the best kills, synced to the music, big text on every kill. Or: a 10 minute story video of this stream with chapters.">${esc(p.prompt || "")}</textarea>
-          <div class="row" style="margin-top:10px">
-            <label class="sm">Format <select class="input sm" id="e-aspect">${["16:9", "9:16", "1:1"].map(a => `<option ${a === p.aspect ? "selected" : ""}>${a}</option>`).join("")}</select></label>
-            <label class="sm">Length (s) <input class="input sm" id="e-length" type="number" value="${p.length || 60}" style="width:90px"></label>
-            <button class="btn" id="e-run" ${busy ? "disabled" : ""}>${p.history && p.history.length ? "Edit again from scratch" : "Make the edit"}</button>
+      <div class="eside">
+        <div class="card"><div class="estep"><span>3</span><div><h2>What should the AI make?</h2></div></div>
+          <textarea class="input efull" id="e-prompt" rows="7" placeholder="e.g. A 45 second hype edit of the best kills, synced to the music, big text on every kill. Or: a 10 minute story video of this stream with chapters.">${esc(p.prompt || "")}</textarea>
+          <div class="eopts">
+            <div><label class="label" for="e-aspect">Format</label><select class="input efull" id="e-aspect">${[["16:9", "16:9 landscape"], ["9:16", "9:16 vertical"], ["1:1", "1:1 square"]].map(([a, t]) => `<option value="${a}" ${a === p.aspect ? "selected" : ""}>${t}</option>`).join("")}</select></div>
+            <div><label class="label" for="e-length">Length (seconds)</label><input class="input efull" id="e-length" type="number" min="5" value="${p.length || 60}"></div>
           </div>
-          ${busy ? `<div class="dprog" style="margin-top:12px"><i style="width:${p.progress || 0}%"></i></div><div class="muted xs">${esc(p.stage || "Queued")} · ${p.progress || 0}%</div>` : ""}
+          <button class="btn efull" id="e-run" style="margin-top:14px;height:40px" ${busy ? "disabled" : ""}>${p.history && p.history.length ? "Edit again from scratch" : "Make the edit"}</button>
+          ${busy ? `<div class="dprog" style="margin-top:12px"><i style="width:${p.progress || 0}%"></i></div><div class="muted xs" style="margin-top:4px">${esc(p.stage || "Queued")} · ${p.progress || 0}%</div>` : ""}
           ${p.error ? `<div class="sm" style="color:var(--destructive);margin-top:8px">${esc(p.error.slice(0, 300))}</div>` : ""}
         </div>
         ${p.preview_url || p.render_url ? `<div class="card">
@@ -596,7 +598,7 @@ async function loadEditor() {
           ${plan.notes_for_user ? `<p class="muted sm">${esc(plan.notes_for_user)}</p>` : ""}
           <details><summary class="xs">Shot list (${(plan.shots || []).length})</summary><ol class="dplan">${shots}</ol></details>
           <label class="label" style="margin-top:10px">Not right? Tell the AI what to change</label>
-          <textarea class="input" id="e-feedback" rows="3" style="height:auto" placeholder="e.g. faster cuts, drop the second clip, bigger text, end on the explosion"></textarea>
+          <textarea class="input efull" id="e-feedback" rows="3" placeholder="e.g. faster cuts, drop the second clip, bigger text, end on the explosion"></textarea>
           <button class="btn" id="e-revise" style="margin-top:8px" ${busy ? "disabled" : ""}>Revise</button>
           ${(p.history || []).length > 1 ? `<div class="muted xs" style="margin-top:10px">Versions: ${p.history.map((h, i) => h.url ? `<a href="${h.url}" target="_blank">v${i + 1}</a>` : `v${i + 1}`).join(" · ")}</div>` : ""}
         </div>` : ""}
