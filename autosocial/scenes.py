@@ -117,6 +117,8 @@ SCENE_RULES = """You write ONE scene of a video as a Remotion React component in
 Output only the file content. Rules:
 - `export default function Scene() { ... }`. No props. Deterministic: no Math.random (use random("seed") from remotion), no Date.
 - interpolate() input ranges must be strictly increasing; for keyframed values use kf(t, [[t0, v0], [t1, v1], ...]).
+  interpolate() takes ONLY numbers (input and output ranges, never strings or undefined): for colours use
+  interpolateColors(value, [a, b], ["#hex1", "#hex2"]) from "remotion"; build CSS strings after interpolating numbers.
 - Imports allowed ONLY from "react", "remotion", "../../kit", "@remotion/three", "@react-three/fiber", "three".
   No network, no fetch, no browser storage, no external URLs, no fonts from the web.
 - The frame is {W}x{H} at 30 fps and the scene lasts {SECONDS} s; use the whole frame, keep text inside the middle 90%
