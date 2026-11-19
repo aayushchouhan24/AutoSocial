@@ -402,13 +402,14 @@ const solid = (o: THREE.Object3D) => {
   return !!(o as THREE.Mesh).isMesh && !!m && !(Array.isArray(m) ? m[0] : m).transparent && !((o as THREE.Mesh).material instanceof THREE.MeshBasicMaterial);
 };
 // first thing blocking the line from the subject (tgt) out to distance `dist` along `dir`, or null. Scenery always
-// blocks; a character blocks only in the middle (not the subject itself, not a foreground shoulder by the camera)
+// blocks; a character blocks in the middle and when the camera is inside or touching it (not the subject itself,
+// not a foreground shoulder 1.2-3 units from the camera)
 const blocked = (scene: THREE.Object3D, tgt: THREE.Vector3, dir: THREE.Vector3, dist: number) => {
   _ray.set(tgt.clone().addScaledVector(dir, 1), dir);
   _ray.near = 0;
   _ray.far = dist - 1;
   return _ray.intersectObjects(scene.children, true).find(h => solid(h.object) &&
-    (!isActor(h.object) || (h.distance + 1 > 2.5 && dist - (h.distance + 1) > 3))) ?? null;
+    (!isActor(h.object) || (h.distance + 1 > 2.5 && (dist - (h.distance + 1) > 3 || dist - (h.distance + 1) < 1.2)))) ?? null;
 };
 // the camera direction raised by `deg` (like a crane: same distance and framing, higher up)
 const raised = (dir: THREE.Vector3, deg: number) => {
