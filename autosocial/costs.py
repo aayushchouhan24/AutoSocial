@@ -87,12 +87,34 @@ def _s3_gb():
 
 GROUPS = {"service": "SERVICE", "region": "REGION", "usage": "USAGE_TYPE", "instance": "INSTANCE_TYPE",
           "operation": "OPERATION", "type": "RECORD_TYPE"}
-PERIODS = ("month", "last_month", "7d", "30d", "90d", "year")
+PERIODS = ("month", "last_month", "7d", "30d", "90d", "12m", "year", "lifetime", "custom")
 
 
-def _period(name, now):
+def _months_back(d, n):
+    y, m = d.year, d.month - n
+    while m < 1:
+        y, m = y - 1, m + 12
+    return d.replace(year=y, month=m, day=1)
+
+
+def _period(name, now, start=None, end=None, months=38):
+    """(start, end) dates, end exclusive. lifetime = as far back as Cost Explorer keeps (38 months with the
+    multi-year option on, else ~13). custom = start/end as YYYY-MM-DD (or a month as YYYY-MM)."""
     d = datetime.fromtimestamp(now, timezone.utc).date()
     tomorrow = d + timedelta(days=1)
+    if name == "custom":
+        from datetime import date
+        a = date.fromisoformat(start + "-01" if len(start or "") == 7 else start)
+        b = _months_back(a, -1) if len(start or "") == 7 and not end else \
+            date.fromisoformat(end + "-01" if len(end or "") == 7 else end)
+        b = min(b, tomorrow)
+        if b <= a:
+            raise ValueError("the end date must be after the start date")
+        return a, b
+    if name == "lifetime":
+        return _months_back(d, months), tomorrow
+    if name == "12m":
+        return _months_back(d, 11), tomorrow
     if name == "last_month":
         first = d.replace(day=1)
         start = (first - timedelta(days=1)).replace(day=1)
@@ -104,21 +126,22 @@ def _period(name, now):
     return d.replace(day=1), tomorrow
 
 
-def aws_bill(period="month", group="service", now=None, group2=""):
+def aws_bill(period="month", group="service", now=None, group2="", start=None, end=None, _months=38):
     """The real AWS bill (whole account) from Cost Explorer: charges before credits grouped by `group`, the
     credits applied, and a daily total. Cost Explorer bills $0.01 a request, so each view is cached 6 hours."""
     now = now or time.time()
     period = period if period in PERIODS else "month"
     group = group if group in GROUPS else "service"
     group2 = group2 if group2 in GROUPS and group2 != group else ""
-    key = f"aws_bill|{period}|{group}|{group2}"
+    key = f"aws_bill|{period}|{group}|{group2}" + (f"|{start}|{end}" if period == "custom" else "")
     cached = db.col("cost_cache").find_one({"_id": key})
     if cached and now - cached["ts"] < 6 * 3600:
         return {**cached["data"], "fetched": cached["ts"]}
     try:
         import boto3
-        start, end = _period(period, now)
-        tp = {"Start": start.isoformat(), "End": end.isoformat()}
+        a, b = _period(period, now, start, end, _months)
+        tp = {"Start": a.isoformat(), "End": b.isoformat()}
+        gran = "DAILY" if (b - a).days <= 92 else "MONTHLY"          # long periods chart by month
         ce = boto3.client("ce", region_name="us-east-1")
         no_credits = {"Not": {"Dimensions": {"Key": "RECORD_TYPE", "Values": ["Credit", "Refund"]}}}
         # charges before credits (credits would net most lines to 0)
@@ -150,14 +173,16 @@ def aws_bill(period="month", group="service", now=None, group2=""):
         c = ce.get_cost_and_usage(TimePeriod=tp, Granularity="MONTHLY", Metrics=["UnblendedCost"],
                                   Filter={"Dimensions": {"Key": "RECORD_TYPE", "Values": ["Credit", "Refund"]}})
         credits = sum(float(t["Total"]["UnblendedCost"]["Amount"]) for t in c["ResultsByTime"])
-        dd = ce.get_cost_and_usage(TimePeriod=tp, Granularity="DAILY", Metrics=["UnblendedCost"], Filter=no_credits)
+        dd = ce.get_cost_and_usage(TimePeriod=tp, Granularity=gran, Metrics=["UnblendedCost"], Filter=no_credits)
         days = [{"day": t["TimePeriod"]["Start"], "usd": round(float(t["Total"]["UnblendedCost"]["Amount"]), 2)}
                 for t in dd["ResultsByTime"]]
         gross = sum(x["usd"] for x in rows if group != "type" or x["name"] not in ("Credit", "Refund"))
         data = {"rows": rows, "days": days, "total": round(gross, 2), "credits": round(credits, 2),
                 "paid": round(gross + credits, 2), "start": tp["Start"], "end": tp["End"], "period": period,
-                "group": group, "group2": group2, "ok": True}
+                "group": group, "group2": group2, "gran": gran, "ok": True}
     except Exception as e:
+        if period == "lifetime" and _months > 13 and ("istor" in str(e) or "Validation" in type(e).__name__ or "start date" in str(e)):
+            return aws_bill(period, group, now, group2, start, end, _months=13)   # multi-year history isn't on
         data = {"rows": [], "days": [], "total": None, "ok": False, "error": str(e)[:300], "period": period, "group": group,
                 "group2": group2}
     db.col("cost_cache").replace_one({"_id": key}, {"_id": key, "ts": now, "data": data}, upsert=True)

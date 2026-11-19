@@ -912,14 +912,22 @@ async function loadCosts() {
 // AWS bill: filters are kept between visits; each new view is one Cost Explorer query (cached 6 h)
 let BILL = { period: "month", group: "service", group2: "", q: "", min: 0, sort: "usd", data: null, open: {} };
 try { Object.assign(BILL, JSON.parse(localStorage.getItem("bill") || "{}"), { data: null }); } catch { }
-const BILL_PERIODS = [["month", "This month"], ["last_month", "Last month"], ["7d", "Last 7 days"], ["30d", "Last 30 days"], ["90d", "Last 90 days"], ["year", "This year"]];
+const BILL_PERIODS = [["month", "This month"], ["last_month", "Last month"], ["7d", "Last 7 days"], ["30d", "Last 30 days"], ["90d", "Last 90 days"],
+  ["12m", "Last 12 months"], ["year", "This year"], ["lifetime", "Lifetime"], ["pick", "Pick a month"], ["custom", "Custom dates"]];
+const billQS = () => BILL.period === "pick" ? `period=custom&start=${BILL.month}` :
+  BILL.period === "custom" ? `period=custom&start=${BILL.from}&end=${BILL.to}` : `period=${BILL.period}`;
 const BILL_GROUPS = [["service", "Service"], ["region", "Region"], ["usage", "Usage type"], ["instance", "Instance type"], ["operation", "Operation"], ["type", "Charge type (incl. credits)"]];
 async function loadBill(refresh = false) {
   const el = $("#awsbill"); if (!el) return;
   try { localStorage.setItem("bill", JSON.stringify({ ...BILL, data: undefined })); } catch { }
-  if (!BILL.data || refresh || BILL.data.period !== BILL.period || BILL.data.group !== BILL.group || (BILL.data.group2 || "") !== BILL.group2) {
+  const today = new Date().toISOString().slice(0, 10);
+  BILL.month = BILL.month || today.slice(0, 7);
+  BILL.from = BILL.from || today.slice(0, 8) + "01"; BILL.to = BILL.to || today;
+  const want = `${billQS()}&group=${BILL.group}&group2=${BILL.group2}`;
+  if (!BILL.data || refresh || BILL.qs !== want) {
     el.innerHTML = `<h2>AWS bill (real)</h2><div class="muted sm">Loading from AWS Cost Explorer...</div>`;
-    BILL.data = await api(`/api/costs/aws?period=${BILL.period}&group=${BILL.group}&group2=${BILL.group2}${refresh ? "&refresh=1" : ""}`);
+    try { BILL.data = await api(`/api/costs/aws?${want}${refresh ? "&refresh=1" : ""}`); BILL.qs = want; }
+    catch (e) { BILL.data = { ok: false, error: String(e.message || e), rows: [], days: [] }; BILL.qs = want; }
   }
   const cl = BILL.data.credits_left || {};
   const d = BILL.data, q = BILL.q.trim().toLowerCase();
@@ -932,6 +940,8 @@ async function loadBill(refresh = false) {
     <p class="muted sm">Every region and every service of the whole AWS account (your other projects too), from Cost Explorer, charges before credits. About a day behind; cached 6 hours.</p>
     <div class="bfilters">
       <label class="sm">Period <select class="input sm" id="b-period">${BILL_PERIODS.map(([k, t]) => `<option value="${k}" ${k === BILL.period ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+      ${BILL.period === "pick" ? `<input class="input sm" type="month" id="b-month" value="${BILL.month}" max="${today.slice(0, 7)}">` : ""}
+      ${BILL.period === "custom" ? `<input class="input sm" type="date" id="b-from" value="${BILL.from}" max="${today}"> to <input class="input sm" type="date" id="b-to" value="${BILL.to}" max="${today}">` : ""}
       <label class="sm">Group by <select class="input sm" id="b-group">${BILL_GROUPS.map(([k, t]) => `<option value="${k}" ${k === BILL.group ? "selected" : ""}>${t}</option>`).join("")}</select></label>
       <label class="sm">Then by <select class="input sm" id="b-group2"><option value="">(nothing)</option>${BILL_GROUPS.filter(g => g[0] !== BILL.group).map(([k, t]) => `<option value="${k}" ${k === BILL.group2 ? "selected" : ""}>${t}</option>`).join("")}</select></label>
       <label class="sm">Sort <select class="input sm" id="b-sort">${[["usd", "Highest first"], ["asc", "Lowest first"], ["name", "Name"]].map(([k, t]) => `<option value="${k}" ${k === BILL.sort ? "selected" : ""}>${t}</option>`).join("")}</select></label>
@@ -946,7 +956,7 @@ async function loadBill(refresh = false) {
       <div><span class="muted xs">Credits left</span><b>${cl.left != null ? usd(cl.left) : "–"}</b>
         <span class="muted xs">${cl.source === "billing" ? "from AWS Billing" : cl.source === "settings" ? `${usd(cl.total, 0)} given, ${usd(cl.used, 0)} used since ${esc(cl.since)}` : "set the credit total in Settings &gt; Costs"}</span></div>
       ${q || +BILL.min ? `<div><span class="muted xs">Shown (${rows.length} rows)</span><b>${usd(shown)}</b></div>` : ""}</div>
-    ${d.days.length > 1 ? `<div class="cbars" style="height:110px;margin:6px 0 14px">${d.days.map(x => `<div title="${x.day}: ${usd(x.usd)}"><i style="height:${Math.max(1, x.usd / mx * 100)}%"></i><span>${d.days.length <= 31 ? x.day.slice(8) : ""}</span></div>`).join("")}</div>` : ""}
+    ${d.days.length > 1 ? `<div class="cbars" style="height:110px;margin:6px 0 14px">${d.days.map(x => `<div title="${x.day}: ${usd(x.usd)}"><i style="height:${Math.max(1, x.usd / mx * 100)}%"></i><span>${d.gran === "MONTHLY" ? x.day.slice(2, 7) : d.days.length <= 31 ? x.day.slice(8) : ""}</span></div>`).join("")}</div>` : ""}
     ${rows.length ? `<table class="ctable"><tr><th>${esc(label)}</th><th>Usage</th><th>Cost</th><th>Share</th></tr>
       ${rows.map((r, i) => {
         const qty = x => x.qty ? (+x.qty).toLocaleString(undefined, { maximumFractionDigits: 1 }) : "–";
@@ -957,6 +967,9 @@ async function loadBill(refresh = false) {
       }).join("")}</table>`
       : `<div class="empty"><b>Nothing matches</b>Clear the filter or lower the minimum.</div>`}`}`;
   $("#b-period").onchange = e => { BILL.period = e.target.value; loadBill(); };
+  $("#b-month") && ($("#b-month").onchange = e => { if (e.target.value) { BILL.month = e.target.value; loadBill(); } });
+  $("#b-from") && ($("#b-from").onchange = e => { if (e.target.value) { BILL.from = e.target.value; loadBill(); } });
+  $("#b-to") && ($("#b-to").onchange = e => { if (e.target.value) { BILL.to = e.target.value; loadBill(); } });
   $("#b-group").onchange = e => { BILL.group = e.target.value; loadBill(); };
   $("#b-sort").onchange = e => { BILL.sort = e.target.value; loadBill(); };
   $("#b-group2").onchange = e => { BILL.group2 = e.target.value; BILL.open = {}; loadBill(); };
