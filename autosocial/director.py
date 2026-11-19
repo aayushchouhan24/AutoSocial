@@ -288,6 +288,58 @@ Copy rules:
 """ + COPY_RULES
 
 
+class Beat(BaseModel):
+    name: str
+    purpose: str
+    must_show: str
+    seconds: int
+
+
+class Concept(BaseModel):
+    account_id: int
+    format: Literal["compilation", "stream_story", "countdown", "explainer", "versus", "guide"]
+    angle: str
+    objective: str
+    audience: str
+    why_now: str
+    unique_vs_competitors: str
+    structure: List[Beat]
+    title_options: List[str]
+    thumbnail_idea: str
+
+
+class Concepts(BaseModel):
+    concepts: List[Concept]
+
+
+CONCEPT = """You are the creative director of a network of GTA 6 YouTube channels. Before any footage is picked,
+you decide WHAT each channel's video today is about, like a real creator does in pre-production.
+
+For each channel, write a concept:
+- angle: the video in one sentence, a specific idea worth 10 minutes of someone's time.
+- objective: what the viewer should feel or learn by the end.
+- audience: who it's for (e.g. people who haven't played yet, xQc fans, players stuck on missions).
+- why_now: which trend / stream / moment from this week makes it timely.
+- unique_vs_competitors: what this gives that this week's top GTA 6 videos (playbook) don't.
+- structure: 4-8 beats in order, like acts of a story: name, purpose (hook, setup, escalation, twist, climax,
+  payoff, outro...), must_show (the concrete footage the beat needs: "a full police chase ending in a crash",
+  "xQc's first reaction to the map") and seconds. Total about {mins} minutes. Every beat must be deliverable
+  from the library and digests below; don't invent footage that doesn't exist.
+- title_options: 3 titles (under 60 chars, specific, no clickbait cliches like "losing it", "streamers react",
+  "insane", "built different", "no chill"). thumbnail_idea: the frame + 2-4 words.
+Hard rules: every channel a DIFFERENT format and idea; max ONE compilation; if STORY ARC pieces exist, at least
+one stream_story built on them; channels must not repeat their recent titles. Never build a video around sexual
+content (strip clubs, sex scenes, nudity, explicit lyrics): YouTube age-restricts and demonetizes it."""
+
+CAST = """You are the editor who casts footage for a concept that's already decided. Turn the concept into the
+final plan: walk through its beats in order and, for each beat, pick the library piece(s) that actually show
+what the beat needs (read the summaries), with tight in/out. Several pieces per beat are fine; a beat the library
+can't deliver is dropped, never filled with an unrelated clip. Pick the best of the concept's title options (or
+improve it) and its thumbnail idea. chapter = the beat name (or a sharper chapter title).
+Plan rules (same as the showrunner's):
+""" + "{brief}"
+
+
 class PlanScores(BaseModel):
     hook: int
     title_thumbnail: int
@@ -1055,35 +1107,83 @@ class Director:
                 + self.digests_text()
                 + f"\n\nLIBRARY ({len(lib)} pieces, best first; 'from source N' = cut from digest N):\n"
                 + "\n".join(self._seg_line(s) for s in lib))
+        # 1) pre-production: one concept per channel (angle, objective, story beats), all together for variety
+        self.busy = "Pre-production: concepts and story structure"
         try:
-            resp = await asyncio.to_thread(ask, brief, [{"type": "text", "text": text}], Plans, cfg)
+            cr = await asyncio.to_thread(ask, CONCEPT.replace("{mins}", str(mins)), [{"type": "text", "text": text}],
+                                         Concepts, cfg)
+            concepts = {c.account_id: c.model_dump() for c in cr.parsed_output.concepts}
         except Exception as e:
-            log(f"director: planning failed: {e}", "error")
+            log(f"director: concept stage failed: {e}", "error")
             return 0
         used, made = set(), 0
-        for p in resp.parsed_output.plans:
-            acc = next((a for a in accs if a["id"] == p.account_id), None)
-            if not acc or db.exists("dvideos", {"day": day, "account_id": acc["id"]}):
+        for acc in accs:
+            concept = concepts.get(acc["id"])
+            if not concept or db.exists("dvideos", {"day": day, "account_id": acc["id"]}):
+                continue
+            # 2) casting: footage picked per beat to deliver the concept
+            self.busy = f"Casting footage for {acc['name']}: {concept['angle'][:60]}"
+            try:
+                pr = await asyncio.to_thread(
+                    ask, CAST.replace("{brief}", brief),
+                    [{"type": "text", "text": f"CONCEPT (account_id {acc['id']}):\n{json.dumps(concept, ensure_ascii=False)}\n\n"
+                                              f"Already used by other channels today (do not use): "
+                                              f"{', '.join(map(str, sorted(used))) or 'none'}\n\n{text}"}], Plan, cfg)
+                p = pr.parsed_output
+            except Exception as e:
+                log(f"director: casting failed for {acc['name']}: {e}", "warn")
                 continue
             plan = self._clean(p.model_dump(), segs, used)
-            if len(plan["items"]) < 6:
+            plan["account_id"], plan["concept"] = acc["id"], concept
+            if len(plan["items"]) < 5:
+                log(f"director: {acc['name']}: not enough footage for \"{concept['angle'][:60]}\"", "warn")
                 continue
             others = used - {i["segment_id"] for i in plan["items"]}
             review = None
             try:
                 crit = brief + "\n\nSegments used by the other channels' plans (do not use): " + \
                        (", ".join(map(str, sorted(others))) or "none")
-                rv = await asyncio.to_thread(ask, CRITIC.replace("{brief}", crit),
+                rv = await asyncio.to_thread(ask, CRITIC.replace("{brief}", crit) + "\nAlso judge whether the cut delivers "
+                                             "its CONCEPT (objective, beats): a plan that drifts into random clips scores low.",
                                              [{"type": "text", "text": f"PLAN:\n{json.dumps(plan, ensure_ascii=False)}\n\n"
                                                                        f"LIBRARY:\n{text.split('LIBRARY', 1)[1]}"}], Review, cfg)
                 review = rv.parsed_output.model_dump()
                 fixed = self._clean(review.pop("plan"), segs, others)
-                if len(fixed["items"]) >= 6:
+                if len(fixed["items"]) >= 5:
+                    fixed["concept"] = plan.get("concept")
                     plan = fixed
             except Exception as e:
                 log(f"director: critic failed, keeping the first plan: {e}", "warn")
-            used |= {i["segment_id"] for i in plan["items"]}
             score = int((review or {}).get("overall") or 0)
+            if review is not None and score < int(cfg.get("dir_min_video_score", 55)):
+                # pre-production revision: the editor re-cuts with the critic's notes, the better version wins
+                self.busy = f"Revising {acc['name']} after the critic's notes"
+                try:
+                    pr = await asyncio.to_thread(
+                        ask, CAST.replace("{brief}", brief),
+                        [{"type": "text", "text": f"CONCEPT (account_id {acc['id']}):\n{json.dumps(concept, ensure_ascii=False)}\n\n"
+                                                  f"YOUR PREVIOUS CUT scored {score}/100. The critic said:\n- "
+                                                  + "\n- ".join(review.get("issues") or [])
+                                                  + "\nFix every point (you may change the concept's beats if the footage "
+                                                    "can't deliver them).\n\nAlready used by other channels today (do not use): "
+                                                  + (', '.join(map(str, sorted(used))) or 'none') + f"\n\n{text}"}], Plan, cfg)
+                    p2 = self._clean(pr.parsed_output.model_dump(), segs, used)
+                    p2["account_id"], p2["concept"] = acc["id"], concept
+                    if len(p2["items"]) >= 5:
+                        rv2 = await asyncio.to_thread(ask, CRITIC.replace("{brief}", crit),
+                                                      [{"type": "text", "text": f"PLAN:\n{json.dumps(p2, ensure_ascii=False)}\n\n"
+                                                                                f"LIBRARY:\n{text.split('LIBRARY', 1)[1]}"}], Review, cfg)
+                        r2 = rv2.parsed_output.model_dump()
+                        s2 = int(r2.get("overall") or 0)
+                        log(f"director: {acc['name']} revision: {score} -> {s2}")
+                        if s2 > score:
+                            fixed = self._clean(r2.pop("plan"), segs, used)
+                            plan = fixed if len(fixed["items"]) >= 5 else p2
+                            plan["account_id"], plan["concept"] = acc["id"], concept
+                            review, score = r2, s2
+                except Exception as e:
+                    log(f"director: revision failed for {acc['name']}: {e}", "warn")
+            used |= {i["segment_id"] for i in plan["items"]}
             bad = review is not None and score < int(cfg.get("dir_min_video_score", 55))
             vid = db.insert("dvideos", dict(FIELDS["dvideos"], day=day, account_id=acc["id"], account_name=acc["name"],
                                             status="rejected" if bad else "planned", plan=plan, review=review, score=score,

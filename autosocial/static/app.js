@@ -423,6 +423,9 @@ function dvideoCard(v) {
         <button class="btn sm ghost" data-dd="${v.id}">${DVOPEN.has(v.id) ? "Hide" : "Storyboard"}</button>
         ${!["posted", "posting", "voicing", "rendering"].includes(v.status) ? `<button class="btn sm ghost" data-dv="delete" data-id="${v.id}">Delete</button>` : ""}</div>
       <div id="dd-${v.id}" ${DVOPEN.has(v.id) ? "" : "hidden"}>
+        ${p.concept ? `<div class="vpanel" style="margin:8px 0"><div class="sm"><b>Concept:</b> ${esc(p.concept.angle)}</div>
+          <div class="muted xs" style="margin-top:4px"><b>Objective:</b> ${esc(p.concept.objective)} · <b>For:</b> ${esc(p.concept.audience)} · <b>Why now:</b> ${esc(p.concept.why_now)}</div>
+          <ol class="xs muted" style="margin:6px 0 0;padding-left:18px">${(p.concept.structure || []).map(b => `<li><b>${esc(b.name)}</b> (${esc(b.purpose)}, ~${b.seconds}s): ${esc(b.must_show)}</li>`).join("")}</ol></div>` : ""}
         <div class="muted sm" style="margin:8px 0 4px"><b>Thumbnail text:</b> ${esc(p.thumb_text || "")}</div>
         <div class="sm"><b>Cold open:</b> “${esc(p.hook || "")}”${vv.hook ? ` <a class="xs" href="${vv.hook}" target="_blank">hear it</a>` : ""}${cold ? ` <a class="badge ok xs" href="${cold.url}" target="_blank">▶ rendered</a>` : ""}</div>
         <div class="dstory-list">${story}</div>
