@@ -116,7 +116,7 @@ def _strip(code: str) -> str:
 
 def write_scene(shot, look, ctx, size, cfg, error=None, prev=None):
     """Claude writes the code of one scene. shot: {scene, narration, card, seconds, images, vo: (start, end)}."""
-    label, guide, _ = STYLES.get(look, STYLES["kinetic"])
+    label, guide = STYLES.get(look, STYLES["kinetic"])
     w, h = size
     vo = shot.get("vo") or (0, 0)
     sys = (SCENE_RULES.replace("{W}", str(w)).replace("{H}", str(h)).replace("{SECONDS}", f"{shot['seconds']:.1f}")
