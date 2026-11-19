@@ -918,6 +918,10 @@ class Director:
         db.delete("dvideos", {"id": vid})
 
     # ------------------------------------------------------------ make (voice + render)
+    def _vstage(self, vid, stage, progress, eta=None, **kw):
+        _upd("dvideos", vid, stage=stage, progress=int(progress), eta=int(eta) if eta is not None else None, **kw)
+        publish("director", None)
+
     async def make(self, vid):
         v = db.find_one("dvideos", {"id": vid})
         plan, cfg = v["plan"], self.cfg()
@@ -926,31 +930,40 @@ class Director:
         segs = {s["id"]: s for s in db.find("dsegments", {"id": {"$in": [i["segment_id"] for i in plan["items"]]
                                                                      + [plan["thumb_segment_id"]]}})}
         voice = str(cfg.get("dir_voice") or "Matthew")
+        n_items = len(plan["items"])
         try:
+            # thumbnail first, so the panel shows what the video will look like right away
+            ts_ = segs[plan["thumb_segment_id"]]
+            thumb = await asyncio.to_thread(longform.thumbnail, Path(ts_["path"]), plan["thumb_t"], plan["thumb_text"],
+                                            work / "thumb.jpg")
             self.busy = f"Voiceover: {plan['title']}"
-            _upd("dvideos", vid, status="voicing", error=None)
-            publish("director", None)
+            _upd("dvideos", vid, status="voicing", error=None, thumb_path=str(thumb), parts=[], voice_lines={})
             lines = [("hook", plan["hook"])] + [(f"i{k}", it["narration"]) for k, it in enumerate(plan["items"])] + \
                     [("outro", plan["outro"])]
-            vo = {}
-            for name, txt in lines:
+            vo, said = {}, {}
+            for j, (name, txt) in enumerate(lines):
+                self._vstage(vid, f"Voiceover {j + 1}/{len(lines)}", 3 + 12 * j / len(lines), (len(lines) - j) * 2 + n_items * 25)
                 if txt.strip():
                     p = work / f"vo_{name}.mp3"
                     vo[name] = (p, await asyncio.to_thread(longform.speak, txt, p, voice))
+                    said[name] = str(p)
             self.busy = f"Rendering: {plan['title']}"
-            _upd("dvideos", vid, status="rendering")
-            publish("director", None)
-            parts, chapters, t = [], [], 0.0
-            # cold open: flashes + hook narration
+            _upd("dvideos", vid, status="rendering", voice_lines=said)
+            parts, chapters, t, t0, done = [], [], 0.0, _now(), []
+            self._vstage(vid, "Rendering the cold open", 16, n_items * 25 + 30)
             mont = await asyncio.to_thread(longform.montage, [(Path(segs[f["segment_id"]]["path"]), f["t"])
                                                                for f in plan["hook_flashes"]], work / "flash.mp4")
             hp = work / "p000.mp4"
             hd = await asyncio.to_thread(longform.part, mont, 0, probe(mont)["duration"], hp, *(vo.get("hook") or (None, 0)),
                                          0.15, None, None, False, 0.22)
             parts.append(hp)
+            done.append({"name": "Cold open", "path": str(hp), "dur": round(hd, 1)})
             chapters.append((0.0, "Intro"))
             t += hd
             for k, it in enumerate(plan["items"]):
+                per = (_now() - t0) / (k + 1)
+                self._vstage(vid, f"Rendering chapter {k + 1}/{n_items}: {it['chapter']}", 18 + 75 * k / n_items,
+                             per * (n_items - k) + 30, parts=done)
                 s = segs[it["segment_id"]]
                 narr, nl = vo.get(f"i{k}") or (None, 0.0)
                 b = it["out_t"]
@@ -968,11 +981,10 @@ class Director:
                 d = await asyncio.to_thread(longform.part, Path(s["path"]), a, b, p, narr, nl, 0.3,
                                             it["chapter"], credit(s), True, duck)
                 parts.append(p)
+                done.append({"name": it["chapter"], "path": str(p), "dur": round(d, 1), "item": k})
                 chapters.append((t, it["chapter"]))
                 t += d
-            ts_ = segs[plan["thumb_segment_id"]]
-            thumb = await asyncio.to_thread(longform.thumbnail, Path(ts_["path"]), plan["thumb_t"], plan["thumb_text"],
-                                            work / "thumb.jpg")
+            self._vstage(vid, "Outro and final cut", 95, 20, parts=done)
             still = await asyncio.to_thread(frame, Path(ts_["path"]), plan["thumb_t"], work / "still.jpg", 1920)
             op = work / "p999.mp4"
             t += await asyncio.to_thread(longform.still, still, op, *(vo.get("outro") or (None, 0)),
@@ -985,10 +997,11 @@ class Director:
                 p.unlink(missing_ok=True)
             chapters = [c for i, c in enumerate(chapters) if i == 0 or c[0] - chapters[i - 1][0] >= 10]
             _upd("dvideos", vid, status="ready", render_path=str(final), thumb_path=str(thumb), duration=round(t, 1),
-                 chapters=[[round(a, 1), b] for a, b in chapters])
+                 chapters=[[round(a, 1), b] for a, b in chapters], stage="Ready", progress=100, eta=0, parts=[],
+                 voice_lines={})
             log(f"director: made \"{plan['title']}\" for {v['account_name']} ({longform.ts(t)})")
         except Exception as e:
-            _upd("dvideos", vid, status="failed", error=str(e)[-600:])
+            _upd("dvideos", vid, status="failed", error=str(e)[-600:], eta=0)
             log(f"director: making video #{vid} failed: {e}", "error")
         publish("director", None)
 
@@ -1078,6 +1091,17 @@ def panel(director):
         v["video_url"] = media_url(v["render_path"]) if v.get("render_path") and Path(v["render_path"]).exists() else None
         v["thumb_url"] = media_url(v["thumb_path"]) if v.get("thumb_path") else None
         v["post_at"] = director.post_time(v["day"]) if v.get("day") else None
+        v["parts_view"] = [{**p, "url": media_url(p["path"])} for p in (v.get("parts") or []) if Path(p["path"]).exists()]
+        v["voice_view"] = {k: media_url(x) for k, x in (v.get("voice_lines") or {}).items() if Path(x).exists()}
+        ids = [i["segment_id"] for i in ((v.get("plan") or {}).get("items") or [])]
+        segs = {s["id"]: s for s in db.find("dsegments", {"id": {"$in": ids}},
+                                            fields=["thumb", "path", "channel", "platform", "summary", "duration", "url"])}
+        v["items_view"] = [{"channel": (segs.get(i) or {}).get("channel"),
+                            "summary": (segs.get(i) or {}).get("summary"),
+                            "url": (segs.get(i) or {}).get("url"),
+                            "thumb_url": media_url(segs[i]["thumb"]) if segs.get(i, {}).get("thumb") else None,
+                            "video_url": media_url(segs[i]["path"]) if segs.get(i, {}).get("path") and Path(segs[i]["path"]).exists() else None}
+                           for i in ids]
     stats = {}
     for s in segs:
         stats[s["status"]] = stats.get(s["status"], 0) + 1

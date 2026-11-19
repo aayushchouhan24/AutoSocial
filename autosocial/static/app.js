@@ -342,32 +342,52 @@ const fmtDur = s => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart
 const SRC = { live: "Our live clip", twitch_clip: "Twitch clip", youtube: "YouTube", twitch_vod: "Twitch VOD", manual: "Your link" };
 let DLIB = "ready", DTIMER = null;
 
+const DVOPEN = new Set();
 function dvideoCard(v) {
-  const p = v.plan || {}, r = v.review;
-  const items = (p.items || []).map((it, i) => `<li><b>${esc(it.chapter)}</b> <span class="muted xs">#${it.segment_id} · ${fmtDur(it.out_t - it.in_t)}${it.mode === "voiceover" ? " · voiceover" : ""}</span><div class="muted sm">${esc(it.narration)}</div></li>`).join("");
+  const p = v.plan || {}, r = v.review, iv = v.items_view || [], vv = v.voice_view || {};
+  const parts = new Map((v.parts_view || []).filter(x => x.item != null).map(x => [x.item, x]));
+  const planned = (p.items || []).reduce((t, it) => t + Math.max(it.out_t - it.in_t, 0), 0) + 25;
+  const fmtEta = s => s >= 3600 ? `${(s / 3600).toFixed(1)} h` : s >= 60 ? `${Math.round(s / 60)} min` : `${s} s`;
+  const busy = ["voicing", "rendering"].includes(v.status);
+  const play = (url, poster, label) => url ? `<div class="dseg-th" data-play="${url}"><img src="${poster || ""}" alt="" loading="lazy"><span class="dplay">▶ ${label || ""}</span></div>`
+    : poster ? `<img class="dstory-img" src="${poster}" alt="" loading="lazy">` : `<div class="dseg-ph"></div>`;
+  const story = (p.items || []).map((it, i) => {
+    const x = iv[i] || {}, done = parts.get(i);
+    return `<div class="dstory">
+      <div>${play(x.video_url, x.thumb_url, "source")}</div>
+      <div style="min-width:0;display:grid;gap:3px">
+        <div class="sm"><b>${i + 1}. ${esc(it.chapter)}</b> <span class="muted xs">${esc(x.channel || "")} · ${fmtDur(it.out_t - it.in_t)}${it.mode === "voiceover" ? " · voiceover" : ""}</span></div>
+        <div class="sm">“${esc(it.narration)}”${vv["i" + i] ? ` <a class="xs" href="${vv["i" + i]}" target="_blank">hear it</a>` : ""}</div>
+        ${x.summary ? `<div class="muted xs">${esc(x.summary)}</div>` : ""}
+        <div class="row xs" style="gap:8px">${done ? `<a href="${done.url}" target="_blank" class="badge ok">▶ rendered chapter (${fmtDur(done.dur)})</a>` : ""}${x.url ? `<a href="${esc(x.url)}" target="_blank" rel="noopener">original</a>` : ""}</div>
+      </div></div>`;
+  }).join("");
   const bars = r ? Object.entries(r.scores || {}).map(([k, x]) => `<div class="vb"><span>${k.replace("_", " ")}</span><i><b class="${x < 50 ? "low" : x < 70 ? "mid" : ""}" style="width:${x}%"></b></i><em>${x}</em></div>`).join("") : "";
   const when = v.status === "posted" ? `posted ${ago(v.posted_at)}` : v.post_at ? `posts ${dayLabel(v.post_at) === "Today" ? "today" : dayLabel(v.post_at)} ${hm(v.post_at)}` : "";
+  const cold = (v.parts_view || []).find(x => x.item == null);
   return `<div class="card dvid">
     ${v.video_url ? `<video src="${v.video_url}" controls preload="metadata" poster="${v.thumb_url || ""}"></video>`
-      : v.thumb_url ? `<img src="${v.thumb_url}" alt="">` : `<div class="dvid-ph">${dbadge(v.status)}</div>`}
+      : v.thumb_url ? `<img src="${v.thumb_url}" alt="">` : `<div class="dvid-ph"><div style="text-align:center">${dbadge(v.status)}<div class="muted xs" style="margin-top:6px">Thumbnail appears when making starts</div></div></div>`}
     <div class="vbody">
       <div class="row" style="gap:6px;justify-content:space-between"><span class="row" style="gap:6px">${dbadge(v.status)}${v.score ? `<span class="badge ${v.score >= 75 ? "ok" : v.score >= 60 ? "info" : "warn"}">critic ${v.score}</span>` : ""}</span>
-        <span class="muted xs">${esc(v.account_name)} · ${esc(when)}${v.duration ? " · " + fmtDur(v.duration) : ""}</span></div>
+        <span class="muted xs">${esc(v.account_name)} · ${esc(when)} · ${v.duration ? fmtDur(v.duration) : "~" + fmtDur(planned) + " planned"}</span></div>
       <div class="vtitle" style="font-size:14px">${esc(p.title || "Untitled")}</div>
       <div class="muted sm">${p.format ? `<span class="badge">${esc(p.format.replace("_", " "))}</span> ` : ""}${esc(p.angle || "")}</div>
+      ${busy ? `<div class="dprog"><i style="width:${v.progress || 0}%"></i></div><div class="muted xs">${esc(v.stage || "Starting")} · ${v.progress || 0}%${v.eta ? " · about " + fmtEta(v.eta) + " left" : ""}${parts.size ? ` · ${parts.size}/${(p.items || []).length} chapters done (watch them below)` : ""}</div>`
+        : v.status === "planned" ? `<div class="muted xs">Waiting to be made (voiceover + render take about ${Math.round((p.items || []).length * 0.5 + 3)} min)</div>` : ""}
       ${v.error ? `<div class="sm" style="color:var(--destructive)">${esc(v.error.slice(0, 220))}</div>` : ""}
       <div class="row" style="gap:6px">
         ${v.status === "ready" ? `<button class="btn sm" data-dv="post" data-id="${v.id}">Post now</button>` : ""}
         ${["rejected", "failed"].includes(v.status) ? `<button class="btn sm outline" data-dv="make" data-id="${v.id}">${v.status === "rejected" ? "Make anyway" : "Retry"}</button>` : ""}
         ${v.url ? `<a class="btn sm outline" target="_blank" rel="noopener" href="${esc(v.url)}">Watch on YouTube</a>` : ""}
-        <button class="btn sm ghost" data-dd="${v.id}">Plan</button>
+        <button class="btn sm ghost" data-dd="${v.id}">${DVOPEN.has(v.id) ? "Hide" : "Storyboard"}</button>
         ${!["posted", "posting", "voicing", "rendering"].includes(v.status) ? `<button class="btn sm ghost" data-dv="delete" data-id="${v.id}">Delete</button>` : ""}</div>
-      <div id="dd-${v.id}" hidden>
-        <div class="muted sm" style="margin:6px 0"><b>Thumbnail:</b> ${esc(p.thumb_text || "")}</div>
-        <div class="muted sm"><b>Cold open:</b> ${esc(p.hook || "")}</div>
-        <ol class="dplan">${items}</ol>
-        <div class="muted sm"><b>Outro:</b> ${esc(p.outro || "")}</div>
-        ${r ? `<div class="vpanel" style="margin-top:10px"><div class="vbars">${bars}</div>${(r.issues || []).length ? `<ul class="issues">${r.issues.map(i => `<li>${esc(i)}</li>`).join("")}</ul>` : ""}</div>` : ""}
+      <div id="dd-${v.id}" ${DVOPEN.has(v.id) ? "" : "hidden"}>
+        <div class="muted sm" style="margin:8px 0 4px"><b>Thumbnail text:</b> ${esc(p.thumb_text || "")}</div>
+        <div class="sm"><b>Cold open:</b> “${esc(p.hook || "")}”${vv.hook ? ` <a class="xs" href="${vv.hook}" target="_blank">hear it</a>` : ""}${cold ? ` <a class="badge ok xs" href="${cold.url}" target="_blank">▶ rendered</a>` : ""}</div>
+        <div class="dstory-list">${story}</div>
+        <div class="sm"><b>Outro:</b> “${esc(p.outro || "")}”</div>
+        ${r ? `<div class="vpanel" style="margin-top:10px"><div class="muted xs" style="margin-bottom:6px">What the critic said about the plan</div><div class="vbars">${bars}</div>${(r.issues || []).length ? `<ul class="issues">${r.issues.map(i => `<li>${esc(i)}</li>`).join("")}</ul>` : ""}</div>` : ""}
       </div>
     </div></div>`;
 }
@@ -437,7 +457,7 @@ async function loadDirector() {
   $$("#dlib button").forEach(b => b.onclick = () => { DLIB = b.dataset.l; loadDirector(); });
   $$("[data-dl]").forEach(b => b.onclick = async () => { b.disabled = true; await api(`/api/director/links/${b.dataset.id}/${b.dataset.dl}`, { method: "POST" }); toast(b.dataset.dl === "now" ? "Watching it next." : "Skipped."); loadDirector(); });
   $$("[data-play]").forEach(el => el.onclick = () => { el.outerHTML = `<video src="${el.dataset.play}" controls autoplay style="width:100%;aspect-ratio:16/9;background:#000;display:block"></video>`; });
-  $$("[data-dd]").forEach(b => b.onclick = () => { const x = $("#dd-" + b.dataset.dd); x.hidden = !x.hidden; });
+  $$("[data-dd]").forEach(b => b.onclick = () => { const id = +b.dataset.dd, x = $("#dd-" + id); x.hidden = !x.hidden; x.hidden ? DVOPEN.delete(id) : DVOPEN.add(id); b.textContent = x.hidden ? "Storyboard" : "Hide"; });
   $$("[data-dv]").forEach(b => b.onclick = async () => {
     const a = b.dataset.dv;
     if (a === "delete" && !confirm("Delete this long video and free its moments for other videos?")) return;
