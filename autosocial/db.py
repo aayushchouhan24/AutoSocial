@@ -103,7 +103,7 @@ def insert(name, doc):
     return i
 
 
-def update(name, flt, values=None, many=True, **kw):
+def update(name, flt, /, values=None, many=True, **kw):   # positional-only: a field called "name" goes in kw
     values = {**(values or {}), **kw}
     if not values:
         return 0
