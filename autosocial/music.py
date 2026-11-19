@@ -74,19 +74,64 @@ def ensure(n=24):
     return len(have)
 
 
-def pick(mood="hype", exclude=(), rng=None):
-    """A track for the mood: hype = high energy, chill = low. Never one already used in this video."""
+# cinematic / emotional score for stories (Kevin MacLeod, incompetech.com, CC BY 4.0: credit required)
+CINEMATIC = {
+    "emotional": ["Heartwarming", "Healing", "Sad Trio", "Dreams Become Real", "Touching Moments Two - Higher", "Long Note Four"],
+    "inspiring": ["Inspired", "Wholesome", "Ascending the Vale", "Infinite Perspective", "Life of Riley", "Carefree"],
+    "mysterious": ["Investigations", "Lightless Dawn", "Gathering Darkness", "Darkness is Coming"],
+    "epic": ["Heroic Age", "Five Armies", "Volatile Reaction"],
+    "chill": ["Meditation Impromptu 01", "Dreamer", "Clean Soul"],
+}
+KM_URL = "https://incompetech.com/music/royalty-free/mp3-royaltyfree/{}.mp3"
+
+
+def ensure_cinematic():
+    """Download the cinematic set once (about 25 tracks). Safe to call often: skips what's there."""
+    import urllib.parse
+    import urllib.request
+    have, n = {t["id"] for t in tracks()}, 0
+    for mood, titles in CINEMATIC.items():
+        for title in titles:
+            tid = "km_" + re.sub(r"[^a-z0-9]+", "_", title.lower()).strip("_")
+            if tid in have:
+                continue
+            f = MUSIC_DIR / f"{tid}.mp3"
+            try:
+                req = urllib.request.Request(KM_URL.format(urllib.parse.quote(title)), headers={"User-Agent": "Mozilla/5.0"})
+                f.write_bytes(urllib.request.urlopen(req, timeout=120).read())
+            except Exception as e:
+                log(f"music: {title} download failed: {e}", "warn")
+                continue
+            meta = {"id": tid, "file": f.name, "title": title, "moods": [mood], "energy": round(_energy(f), 3),
+                    "url": "https://incompetech.com", "credit": f'"{title}" Kevin MacLeod (incompetech.com). Licensed under Creative '
+                    "Commons: By Attribution 4.0 License, http://creativecommons.org/licenses/by/4.0/"}
+            (MUSIC_DIR / f"{tid}.json").write_text(json.dumps(meta), encoding="utf8")
+            n += 1
+    if n:
+        log(f"music: {n} cinematic tracks added")
+
+
+def pick(mood="inspiring", exclude=(), rng=None):
+    """A track for the mood. emotional / inspiring / mysterious / epic / chill prefer the cinematic set; hype (and
+    epic, as a fallback) use high-energy NCS tracks; chill falls back to low energy. Never one already used."""
+    rng = rng or random
     ts = [t for t in tracks() if t["id"] not in exclude] or tracks()
     if not ts:
         return None
-    ts.sort(key=lambda t: t["energy"], reverse=(mood != "chill"))
-    rng = rng or random
-    return rng.choice(ts[: max(3, len(ts) // 3)])
+    tagged = [t for t in ts if mood in (t.get("moods") or [])]
+    if tagged:
+        return rng.choice(tagged)
+    ncs = [t for t in ts if not t.get("moods")] or ts
+    ncs.sort(key=lambda t: t["energy"], reverse=mood not in ("chill", "emotional", "mysterious"))
+    return rng.choice(ncs[: max(3, len(ncs) // 3)])
 
 
 def credit(used):
     """Description lines NCS asks for."""
     lines = []
     for t in used:
+        if t.get("credit"):
+            lines += [f"Music: {t['credit']}", ""]
+            continue
         lines += [f"Music: {t['title']}", "Music provided by NoCopyrightSounds", f"Watch: {t['url']}", ""]
     return "\n".join(lines).strip()

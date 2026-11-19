@@ -166,6 +166,8 @@ DEFAULT_SETTINGS = {
     "credits_since": "",                # date they started, YYYY-MM-DD
     "server_since": 1795063001,         # current server launched 2026-11-19 04:36 UTC; hours are counted from here
     "max_clip_age_hours": 24,
+    "editor_review_rounds": 1,       # Editor: remakes after the final review falls short (each costs a full render)
+    "editor_review_min": 75,         # Editor: review score that passes without a remake
     "queue_max": 30,                 # waiting clips kept; the lowest-scoring extras are deleted
     "queue_low_score": 70,           # once half the queue scores all_channels_min_score+, clips under this are deleted
     "all_channels_min_score": 75,    # clips this good post to EVERY channel (others: one channel each)        # don't post clips older than this (hype fades)

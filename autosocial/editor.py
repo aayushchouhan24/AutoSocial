@@ -22,6 +22,7 @@ from typing import List, Literal
 from pydantic import BaseModel
 
 from . import costs, db, longform, scenes, storage
+from . import finish as finish_mod
 from .config import DATA, FFMPEG, PYTHON, yt_cookie_args
 from .events import log, on_loop, publish
 from .judge import _img, ask
@@ -37,7 +38,7 @@ FONT = {".ttf", ".otf"}
 
 FIELDS = dict(name=None, files=[], links=[], guide="", prompt="", aspect="16:9", length=60, status="draft", stage=None,
               progress=0, error=None, notes={}, style=None, plan=None, render_path=None, preview_path=None,
-              thumb_path=None, qa=None, history=[], feedback=None, look="auto", voiceover=True, in_s3=False, created_at=None,
+              thumb_path=None, qa=None, history=[], feedback=None, look="auto", voiceover=True, in_s3=False, music_credit=None, created_at=None,
               updated_at=None)
 db.FIELDS["eprojects"] = FIELDS
 
@@ -127,7 +128,7 @@ class EPlan(BaseModel):
     title: str
     summary: str
     music: str
-    music_mood: Literal["hype", "chill", "none"]
+    music_mood: Literal["emotional", "inspiring", "mysterious", "epic", "hype", "chill", "none"]
     intro_title: bool
     end_card: bool
     end_line: str
@@ -162,7 +163,40 @@ image generation: the user's uploaded images can appear in scenes). For it:
 For footage shots leave scene, narration "" and images [].
 With no footage every shot is a scene: open with a hook scene, build the story, end on a payoff. Use scenes with
 footage too when the edit needs something the footage can't show (intro, explanation, map, chart, recap).
-look: the visual style of the scenes, one of: LOOKS. Use the user's choice when given; otherwise pick what fits."""
+look: the visual style of the scenes, one of: LOOKS. Use the user's choice when given; otherwise pick what fits.
+Variety: every shot must look different from the one before (different framing, place or subject); never repeat a
+shot. No shot longer than ~6 s without narration. Follow the user's script beat by beat, in order, and keep its words.
+music_mood: emotional (heartfelt, sad-to-hopeful stories), inspiring (uplifting, victory), mysterious (secrets, tension,
+fog), epic (big action, trailers), hype (fast fun, memes), chill (calm explainers), none."""
+
+
+class EditIssue(BaseModel):
+    shot: int                  # shot number (1-based); 0 = the whole video
+    severity: Literal["minor", "major"]
+    problem: str
+    fix: str
+
+
+class EditReview(BaseModel):
+    score: int                 # 0-100: would the user be happy to post this?
+    follows_script: bool
+    missing_from_script: str   # beats/lines of the script that the video doesn't show or say ("" if none)
+    issues: List[EditIssue]
+    summary: str
+
+
+REVIEW = """You are the final reviewer of an edit, before the user sees it. You get the user's request/script and
+guidelines, the shot list (what each shot was meant to show and say), what is actually said in the video (from its
+audio), and two frames from every shot at its real place in the video. Be strict and concrete, like a senior editor.
+Check:
+- SCRIPT: does the video tell the user's script in order, with every beat present? Name missing or wrong beats.
+- VISUALS per shot: does the frame actually show what the shot was meant to show? Too dark, washed out, camera inside
+  or against a wall/object, the subject's back instead of their face, characters cut off, empty frames, broken or
+  overlapping text, two shots that look the same, style that doesn't match the requested look.
+- CAPTIONS: readable, not covering faces, not doubled.
+- PACING/STORY: does it hook in the first seconds, does the emotional arc land, is anything confusing or dragging?
+Severity "major" = the user would reject the video for it. Write each fix as an instruction for the editor that
+remakes that shot (what to show, where the camera goes, what to change). Score 0-100 (75+ = good to post)."""
 
 
 # ---------------------------------------------------------------- the worker
@@ -176,6 +210,8 @@ class Editor:
 
     async def run(self):
         db.update("eprojects", {"status": {"$in": ["ingesting", "planning", "rendering"]}}, status="queued")
+        from . import music as music_mod
+        asyncio.create_task(asyncio.to_thread(music_mod.ensure_cinematic))      # story/emotional score, once
         while True:
             p = db.find_one("eprojects", {"status": "queued"}, sort=[("updated_at", 1)])
             if p:
@@ -350,7 +386,7 @@ class Editor:
         if plan.get("music") and plan["music"] in names and names[plan["music"]]["kind"] == "music":
             track = {"path": str(d / "files" / plan["music"]), "id": "upload", "duration": probe(d / "files" / plan["music"])["duration"]}
         elif plan.get("music") == "auto" and plan.get("music_mood") != "none":
-            track = music_mod.pick(plan.get("music_mood") or "hype")
+            track = music_mod.pick(plan.get("music_mood") or "inspiring")
         made = await self._scenes(pid, p, plan, scene_ix, size, work, cfg) if scene_ix else {}
         mpos = 0.0
         parts = []
@@ -359,11 +395,8 @@ class Editor:
             if not s.get("file"):                          # generated scene: its video + voiceover + music
                 video, voice = made[k]
                 dur = probe(video)["duration"]
-                music = (track["path"], mpos, 0.16 if voice else 0.7) if track else None
-                if track:
-                    mpos = (mpos + dur) % max(30, (track.get("duration") or 180) - 10)
                 out = work / f"p{k:03d}.mp4"
-                await asyncio.to_thread(_scene_part, video, voice, music, out)
+                await asyncio.to_thread(_scene_part, video, voice, None, out)
                 parts.append(out)
                 continue
             src = d / "files" / s["file"]
@@ -380,9 +413,6 @@ class Editor:
                 fx["overlay"] = (mo[f"mg_{k}.mov"], 0.1)
             if k == 0 and "mg_title.mov" in mo:
                 fx["overlay"] = (mo["mg_title.mov"], 0.2)
-            if track:
-                fx["music"] = (track["path"], mpos, 0.32 if s.get("keep_audio", True) else 0.9)
-                mpos = (mpos + (b - a)) % max(30, (track.get("duration") or 180) - 10)
             out = work / f"p{k:03d}.mp4"
             await asyncio.to_thread(longform.part, src, a, b, out, None, 0, 0.3, None, None, False, 0.16, fx)
             if not s.get("keep_audio", True):
@@ -395,13 +425,29 @@ class Editor:
             parts.append(op)
         _stage(pid, "Joining with transitions", 90)
         final16 = work / "final16.mp4"
-        await asyncio.to_thread(longform.concat_xfade, parts, final16)
+        starts = await asyncio.to_thread(longform.concat_xfade, parts, final16)
+        durs = [probe(x)["duration"] for x in parts]
+        self._timeline = {"shots": [(k, starts[k], durs[k]) for k in range(min(len(starts), len(plan["shots"])))]}
         final = d / f"edit_v{len(p.get('history') or []) + 1}.mp4"
         if p.get("aspect") in ("9:16", "1:1") and not native:
             _stage(pid, f"Reframing to {p['aspect']}", 94)
             await asyncio.to_thread(_reframe, final16, final, p["aspect"])
         else:
             shutil.move(str(final16), final)
+        _stage(pid, "Captions and music", 93)
+        raw = final.with_name(final.stem + "_raw.mp4")
+        shutil.move(str(final), raw)
+        try:
+            words = (await self._transcribe(raw)).get("words") or []
+        except Exception as e:
+            log(f"editor: caption timing failed, no captions: {e}", "warn")
+            words = []
+        cap_look = plan.get("look") if scene_ix else "footage"
+        self._timeline.update(words=words, music=(track or {}).get("title") or (track or {}).get("id"))
+        _upd(pid, music_credit=music_mod.credit([track]) if track and track.get("id") != "upload" else None)
+        await asyncio.to_thread(finish_mod.finish, raw, final, words, cap_look, track,
+                                0.32 if any(s.get("narration") for s in plan["shots"]) else 0.75)
+        raw.unlink(missing_ok=True)
         _stage(pid, "Preview + thumbnail", 96)
         prev = final.with_name(final.stem + "_preview.mp4")
         await asyncio.to_thread(longform.preview, final, prev)
@@ -441,6 +487,29 @@ class Editor:
         vids = await asyncio.to_thread(scenes.render, shots, look, ctx, size, work, cfg, lambda m: _stage(pid, m, 62))
         return {k: (vids[n], voices[n][0] if n in voices else None) for n, k in enumerate(idx)}
 
+    async def review(self, pid, plan, final, work: Path):
+        """The final reviewer: script fidelity + per-shot visual problems, from frames of every shot in place."""
+        p = db.find_one("eprojects", {"id": pid})
+        tl = getattr(self, "_timeline", {}) or {}
+        content = []
+        for k, st, du in tl.get("shots", [])[:24]:
+            s = plan["shots"][k]
+            brief = s.get("scene") or f"footage {s.get('file')} {s.get('in_t')}-{s.get('out_t')} s"
+            content.append({"type": "text", "text": f"SHOT {k + 1} ({st:.1f}-{st + du:.1f} s). Meant to show: {brief[:400]}. "
+                                                    f"Narration: {s.get('narration') or '(none)'}"})
+            for j, frac in enumerate((0.3, 0.75)):
+                try:
+                    f = await asyncio.to_thread(frame, final, st + du * frac, work / f"rv_{k}_{j}.jpg", 540)
+                    content.append(_img(Path(f)))
+                except Exception:
+                    pass
+        said = " ".join(w["w"] for w in tl.get("words") or [])
+        content.append({"type": "text", "text": f"USER'S REQUEST / SCRIPT:\n{p.get('prompt')}\n\nGUIDELINES:\n{p.get('guide') or '(none)'}\n\n"
+                                                f"LOOK: {plan.get('look')}  FORMAT: {p.get('aspect')}  MUSIC: {tl.get('music') or 'none'}\n\n"
+                                                f"WHAT IS ACTUALLY SAID IN THE VIDEO:\n{said or '(nothing)'}"})
+        r = await asyncio.to_thread(ask, REVIEW, content, EditReview, db.settings())
+        return r.parsed_output.model_dump()
+
     async def process(self, pid):
         _upd(pid, status="ingesting", error=None)
         if db.find_one("eprojects", {"id": pid}).get("in_s3"):
@@ -452,23 +521,50 @@ class Editor:
         plan = await self.plan(pid)
         _upd(pid, status="rendering")
         final, prev, thumb = await self.render(pid, plan)
-        _stage(pid, "Quality check", 98)
-        dur = probe(final)["duration"]
-        qa = None
-        try:
+        cfg = db.settings()
+        rounds = int(cfg.get("editor_review_rounds", 1))
+        bar = int(cfg.get("editor_review_min", 75))
+        best = None
+        for rnd in range(rounds + 1):
+            _stage(pid, "Reviewing the edit" if rnd == 0 else f"Reviewing the remake ({rnd})", 97)
+            try:
+                qa = await self.review(pid, plan, final, pdir(pid) / "work_review")
+            except Exception as e:
+                log(f"editor: review skipped: {e}", "warn")
+                qa = None
+            finally:
+                shutil.rmtree(pdir(pid) / "work_review", ignore_errors=True)
+            cur = {"final": final, "prev": prev, "thumb": thumb, "qa": qa, "plan": plan, "score": (qa or {}).get("score", 0)}
+            if best is None or cur["score"] > best["score"]:
+                best = cur
+            if qa is None:
+                break
+            majors = [i for i in qa["issues"] if i["severity"] == "major"]
+            log(f"editor: project #{pid} review {qa['score']}/100, {len(majors)} major issue(s)"
+                + ("" if qa["follows_script"] else ", does not follow the script"))
+            if rnd == rounds or (qa["score"] >= bar and not majors and qa["follows_script"]):
+                break
+            # keep this version (it may still be the best), then remake with the reviewer's notes as feedback
             p0 = db.find_one("eprojects", {"id": pid})
-            qa = await self.director._qa(final, dur, [], final.parent,
-                                         f"This is an edit the user asked for: \"{p0.get('prompt')}\" ({p0.get('aspect')}, about "
-                                         f"{p0.get('length')} s), from their footage and/or scenes generated from scratch. Judge it "
-                                         f"against that request, not as a long YouTube video; a facecam in their footage is fine.")
-        except Exception as e:
-            log(f"editor: QA skipped: {e}", "warn")
+            _upd(pid, history=list(p0.get("history") or []) + [{"render_path": str(final), "preview_path": str(prev), "ts": time.time(),
+                                                                "feedback": p0.get("feedback"), "title": plan["title"], "qa": qa}])
+            notes = [f"Shot {i['shot']}: {i['problem']} -> {i['fix']}" if i["shot"] else f"Whole video: {i['problem']} -> {i['fix']}"
+                     for i in qa["issues"]]
+            if qa.get("missing_from_script"):
+                notes.insert(0, f"Missing from the script: {qa['missing_from_script']}")
+            _upd(pid, feedback="The final reviewer found these problems; fix all of them:\n" + "\n".join(notes), plan=plan,
+                 stage="Remaking with the reviewer's notes")
+            plan = await self.plan(pid)
+            _upd(pid, status="rendering")
+            final, prev, thumb = await self.render(pid, plan)
+        final, prev, thumb, qa, plan = best["final"], best["prev"], best["thumb"], best["qa"], best["plan"]
+        dur = probe(final)["duration"]
         p = db.find_one("eprojects", {"id": pid})
-        hist = list(p.get("history") or []) + [{"render_path": str(final), "preview_path": str(prev), "ts": time.time(),
-                                                "feedback": p.get("feedback"), "title": plan["title"]}]
-        _upd(pid, status="done", render_path=str(final), preview_path=str(prev), thumb_path=str(thumb), qa=qa,
+        hist = [h for h in (p.get("history") or []) if h.get("render_path") != str(final)] + [
+            {"render_path": str(final), "preview_path": str(prev), "ts": time.time(), "feedback": p.get("feedback"), "title": plan["title"], "qa": qa}]
+        _upd(pid, status="done", render_path=str(final), preview_path=str(prev), thumb_path=str(thumb), qa=qa, plan=plan,
              history=hist, stage="Done", progress=100, feedback=None)
-        log(f"editor: project #{pid} rendered ({longform.ts(dur)})")
+        log(f"editor: project #{pid} rendered ({longform.ts(dur)}){(', review %s/100' % qa['score']) if qa else ''}")
 
 
 def offload_idle():
@@ -491,6 +587,14 @@ def _scene_part(video, voice, music, out):
     """A generated scene as a finished part: its video + the voiceover (from 0.25 s) + music under it, in the
     same format as the footage parts (H.264, AAC 48 kHz stereo) so the transitions can join them."""
     dur = probe(video)["duration"]
+    # auto exposure: drawn night/cave/fog scenes often come out too dark to read on a phone
+    try:
+        from .media import tiny_frames
+        px = tiny_frames(video, fps=1)
+        mean = sum(px) / max(1, len(px))
+    except Exception:
+        mean = 128
+    lift = f",eq=gamma={min(1.8, 1 + (78 - mean) / 70):.2f}:brightness=0.03" if mean < 70 else ""
     cmd = [FFMPEG, "-y", "-hide_banner", "-loglevel", "error", "-i", str(video)]
     chains, mix, n = [], [], 1
     if voice:
@@ -511,7 +615,8 @@ def _scene_part(video, voice, music, out):
         chains.append(f"{mix[0]}apad[a]")
     else:
         chains.append(f"{''.join(mix)}amix=inputs={len(mix)}:duration=longest:normalize=0,apad[a]")
-    cmd += ["-filter_complex", ";".join(chains), "-map", "0:v", "-map", "[a]", "-t", f"{dur:.3f}", "-r", "30",
+    chains.append(f"[0:v]null{lift}[vv]")
+    cmd += ["-filter_complex", ";".join(chains), "-map", "[vv]", "-map", "[a]", "-t", f"{dur:.3f}", "-r", "30",
             *longform._venc(), *longform.AUD, str(out)]
     run(cmd, timeout=1800)
 

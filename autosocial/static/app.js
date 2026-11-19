@@ -605,6 +605,14 @@ async function loadEditor() {
           <div class="row" style="margin-top:8px">${p.render_url ? `<a class="btn sm" href="${p.render_url}" download>Download full quality</a>` : ""}
             ${p.qa ? `<span class="badge ${p.qa.score >= 75 ? "ok" : p.qa.score >= 60 ? "info" : "warn"}" title="${esc(p.qa.summary || "")}">QA ${p.qa.score}</span>` : ""}</div>
           ${plan.notes_for_user ? `<p class="muted sm">${esc(plan.notes_for_user)}</p>` : ""}
+          ${p.music_credit ? `<p class="muted xs" style="white-space:pre-line">${esc(p.music_credit)}</p>` : ""}
+          ${p.qa && p.qa.issues ? `<details class="ereview" ${p.qa.score < 75 ? "open" : ""}><summary class="sm"><b>Final review ${p.qa.score}/100</b>
+              <span class="muted"> · ${p.qa.follows_script ? "follows the script" : "does not fully follow the script"}</span></summary>
+            ${p.qa.summary ? `<p class="sm" style="margin:6px 0">${esc(p.qa.summary)}</p>` : ""}
+            ${p.qa.missing_from_script ? `<p class="sm" style="color:var(--warning);margin:6px 0">Missing: ${esc(p.qa.missing_from_script)}</p>` : ""}
+            <ul class="sm" style="padding-left:18px;margin:6px 0">${p.qa.issues.map(i => `<li style="margin:4px 0${i.severity === "major" ? ";color:var(--destructive)" : ""}">
+              <b>${i.shot ? "Shot " + i.shot : "Whole video"}</b>: ${esc(i.problem)} <span class="muted">Fix: ${esc(i.fix)}</span></li>`).join("") || "<li class='muted'>No problems found.</li>"}</ul>
+          </details>` : ""}
           <details><summary class="xs">Shot list (${(plan.shots || []).length})</summary><ol class="dplan">${shots}</ol></details>
           <label class="label" style="margin-top:10px">Not right? Tell the AI what to change</label>
           <textarea class="input efull" id="e-feedback" rows="3" placeholder="e.g. faster cuts, drop the second clip, bigger text, end on the explosion"></textarea>

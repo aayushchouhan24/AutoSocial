@@ -113,16 +113,16 @@ SCENE_RULES = """You write ONE scene of a video as a Remotion React component in
 Output only the file content. Rules:
 - `export default function Scene() { ... }`. No props. Deterministic: no Math.random (use random("seed") from remotion), no Date.
 - interpolate() input ranges must be strictly increasing; for keyframed values use kf(t, [[t0, v0], [t1, v1], ...]).
-- Show each line of narration ONCE: either karaoke/subtitle captions or big on-screen words, never both at the same time.
 - Imports allowed ONLY from "react", "remotion", "../../kit", "@remotion/three", "@react-three/fiber", "three".
   No network, no fetch, no browser storage, no external URLs, no fonts from the web.
 - The frame is {W}x{H} at 30 fps and the scene lasts {SECONDS} s; use the whole frame, keep text inside the middle 90%
   (for vertical video keep text away from the bottom 15% too). Text must be large and readable on a phone.
 - Animate everything: something must move at all times; big moments get a pop, flash or shake. No static slides.
-- If there is narration, show it as captions timed {VO_START}-{VO_END} in the style the user's guidelines ask for:
-  <Caption variant="subtitle" .../> (small white film subtitles) for cinematic, story, documentary or "minimal" text;
-  <Caption variant="karaoke" .../> (big word-by-word) only for hype/shorts styles; no captions if they say so. Time the action
-  to the narration.
+- NEVER draw captions, subtitles or the narration text: captions are added over the whole finished video afterwards,
+  timed to the real voice (the kinetic-typography style is the only exception: its big words ARE the visuals).
+  Keep the lower 30% of a 9:16 frame (lower 15% of 16:9) free of important detail: captions go there.
+  The narration is spoken {VO_START}-{VO_END}: time the action to it.
+- Faces, not backs: characters face the camera (or three-quarter) unless the shot is deliberately from behind.
 - Use the kit (documented below) as building blocks; add your own SVG/divs/three.js for anything else.
 - Images: only the user's files listed under IMAGES (use them where they fit), via <Still src="..."/> or
   <Img src={staticFile("...")}/>. Never invent image files: draw everything else with SVG, divs or three.js.
