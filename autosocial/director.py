@@ -1094,13 +1094,13 @@ def panel(director):
         v["parts_view"] = [{**p, "url": media_url(p["path"])} for p in (v.get("parts") or []) if Path(p["path"]).exists()]
         v["voice_view"] = {k: media_url(x) for k, x in (v.get("voice_lines") or {}).items() if Path(x).exists()}
         ids = [i["segment_id"] for i in ((v.get("plan") or {}).get("items") or [])]
-        segs = {s["id"]: s for s in db.find("dsegments", {"id": {"$in": ids}},
-                                            fields=["thumb", "path", "channel", "platform", "summary", "duration", "url"])}
-        v["items_view"] = [{"channel": (segs.get(i) or {}).get("channel"),
-                            "summary": (segs.get(i) or {}).get("summary"),
-                            "url": (segs.get(i) or {}).get("url"),
-                            "thumb_url": media_url(segs[i]["thumb"]) if segs.get(i, {}).get("thumb") else None,
-                            "video_url": media_url(segs[i]["path"]) if segs.get(i, {}).get("path") and Path(segs[i]["path"]).exists() else None}
+        vsegs = {s["id"]: s for s in db.find("dsegments", {"id": {"$in": ids}},
+                                             fields=["thumb", "path", "channel", "platform", "summary", "duration", "url"])}
+        v["items_view"] = [{"channel": (vsegs.get(i) or {}).get("channel"),
+                            "summary": (vsegs.get(i) or {}).get("summary"),
+                            "url": (vsegs.get(i) or {}).get("url"),
+                            "thumb_url": media_url(vsegs[i]["thumb"]) if vsegs.get(i, {}).get("thumb") else None,
+                            "video_url": media_url(vsegs[i]["path"]) if vsegs.get(i, {}).get("path") and Path(vsegs[i]["path"]).exists() else None}
                            for i in ids]
     stats = {}
     for s in segs:
