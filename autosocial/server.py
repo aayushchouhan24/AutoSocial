@@ -79,7 +79,7 @@ def channels():
 
 
 @app.post("/api/channels")
-async def add_channel(c: ChannelIn):
+def add_channel(c: ChannelIn):
     # accepts one or many: "xqc, kaicenat https://twitch.tv/summit1g"
     import re
     logins = []
@@ -106,7 +106,7 @@ async def add_channel(c: ChannelIn):
         logins.append(login)
     if not logins:
         raise HTTPException(400, "login required")
-    asyncio.create_task(manager.reconcile())
+    events.on_loop(lambda: asyncio.create_task(manager.reconcile()))   # plain def runs in a worker thread
     return {"ok": True, "login": ", ".join(logins)}
 
 
@@ -178,7 +178,7 @@ def moments(status: str | None = None, limit: int = 200):
 
 
 @app.post("/api/moments/{mid}/post_to/{aid}")
-async def post_to(mid: int, aid: int):
+def post_to(mid: int, aid: int):
     """Post this clip right now to the account you picked (your choice overrides the autopilot queue)."""
     m = db.moment(mid)
     acc = next((a for a in publisher.accounts() if a["id"] == aid), None)
@@ -374,18 +374,6 @@ def youtube_client(f: ClientFile):
     return {"ok": True}
 
 
-@app.post("/api/accounts/youtube/connect")
-async def youtube_connect():
-    if not publisher.youtube_has_client():
-        raise HTTPException(400, "upload your Google OAuth client file first")
-    try:
-        aid = await asyncio.to_thread(publisher.youtube_connect)
-    except Exception as e:
-        raise HTTPException(400, f"YouTube connect failed: {e}")
-    events.log("YouTube channel connected")
-    return {"ok": True, "id": aid}
-
-
 @app.post("/api/accounts/youtube/auth_url")
 def youtube_auth_url(request: Request):
     if not publisher.youtube_has_client():
@@ -450,9 +438,9 @@ def get_settings():
 
 
 @app.put("/api/settings")
-async def put_settings(values: dict):
+def put_settings(values: dict):
     db.set_settings(values)
-    asyncio.create_task(manager.reconcile())
+    events.on_loop(lambda: asyncio.create_task(manager.reconcile()))   # plain def runs in a worker thread
     return db.settings()
 
 
@@ -537,6 +525,10 @@ def editor_patch(pid: int, p: EProjectIn):
     return {"ok": True}
 
 
+EBUSY = ("queued", "ingesting", "planning", "rendering")
+EKINDS = ("footage", "reference", "image", "music", "font", "other")
+
+
 @app.put("/api/editor/{pid}/files")
 async def editor_upload(pid: int, request: Request, name: str, kind: str | None = None):
     """Raw-body upload (streamed to disk, any size): fetch(url, {method: "PUT", body: file})."""
@@ -548,7 +540,7 @@ async def editor_upload(pid: int, request: Request, name: str, kind: str | None 
     with open(dest, "wb") as f:
         async for chunk in request.stream():
             f.write(chunk)
-    k = kind if kind in ("footage", "reference", "image", "music", "font", "other") else kind_of(fn)
+    k = kind if kind in EKINDS else kind_of(fn)
     files = [x for x in (p.get("files") or []) if x["name"] != fn] + [{"name": fn, "kind": k, "size": dest.stat().st_size}]
     notes = {kk: vv for kk, vv in (p.get("notes") or {}).items() if kk != fn}
     db.update("eprojects", {"id": pid}, files=files, notes=notes, updated_at=time.time(),
@@ -559,6 +551,10 @@ async def editor_upload(pid: int, request: Request, name: str, kind: str | None 
 @app.patch("/api/editor/{pid}/files/{name}")
 def editor_file_kind(pid: int, name: str, kind: str):
     p = db.find_one("eprojects", {"id": pid})
+    if not p:
+        raise HTTPException(404)
+    if kind not in EKINDS:
+        raise HTTPException(400, "unknown file type")
     files = [{**x, "kind": kind} if x["name"] == name else x for x in (p.get("files") or [])]
     db.update("eprojects", {"id": pid}, files=files, style=None, updated_at=time.time())
     return {"ok": True}
@@ -567,6 +563,8 @@ def editor_file_kind(pid: int, name: str, kind: str):
 @app.delete("/api/editor/{pid}/files/{name}")
 def editor_file_delete(pid: int, name: str):
     p = db.find_one("eprojects", {"id": pid})
+    if not p:
+        raise HTTPException(404)
     (pdir(pid) / "files" / safe_name(name)).unlink(missing_ok=True)
     db.update("eprojects", {"id": pid}, files=[x for x in (p.get("files") or []) if x["name"] != name],
               notes={k: v for k, v in (p.get("notes") or {}).items() if k != name}, updated_at=time.time())
@@ -586,7 +584,7 @@ def editor_run(pid: int, f: FeedbackIn):
         raise HTTPException(400, "add some footage first")
     if not (p.get("prompt") or "").strip():
         raise HTTPException(400, "tell the AI what to make first")
-    if p["status"] in ("queued", "ingesting", "planning", "rendering"):
+    if p["status"] in EBUSY:
         raise HTTPException(400, "already working on it")
     db.update("eprojects", {"id": pid}, status="queued", error=None, stage="Queued", progress=0,
               feedback=(f.feedback or "").strip() or None, updated_at=time.time())
@@ -597,6 +595,9 @@ def editor_run(pid: int, f: FeedbackIn):
 @app.delete("/api/editor/{pid}")
 def editor_delete(pid: int):
     import shutil
+    p = db.find_one("eprojects", {"id": pid})
+    if p and p["status"] in EBUSY:     # the worker would recreate the folder and leave orphan files
+        raise HTTPException(400, "still editing; wait until it finishes")
     shutil.rmtree(pdir(pid), ignore_errors=True)
     db.delete("eprojects", {"id": pid})
     return {"ok": True}
@@ -668,14 +669,14 @@ def director_link_action(lid: int, action: str):
 
 
 @app.post("/api/director/videos/{vid}/{action}")
-async def director_video(vid: int, action: str):
+def director_video(vid: int, action: str):
     v = db.find_one("dvideos", {"id": vid})
     if not v:
         raise HTTPException(404, "no such video")
     if action == "post":
         if v["status"] != "ready":
             raise HTTPException(400, "the video isn't ready yet")
-        asyncio.create_task(director.post_due(vid, force=True))
+        events.on_loop(lambda: asyncio.create_task(director.post_due(vid, force=True)))   # plain def runs in a worker thread
     elif action in ("approve", "unapprove"):
         db.update("dvideos", {"id": vid}, approved=(action == "approve"))
     elif action == "make":                   # make it anyway (below the critic's bar) or retry a failed render

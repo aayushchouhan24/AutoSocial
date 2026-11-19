@@ -23,6 +23,7 @@ SESSION_SECRET = os.getenv("SESSION_SECRET", "").strip()
 ENABLED = bool(CLIENT_ID and CLIENT_SECRET)
 
 OPEN_PATHS = ("/auth/", "/favicon")
+MEDIA_DIRS = {"buffer", "clips", "director", "editor", "export", "music", "renders", "samples", "sfx"}
 _cache: dict[str, tuple[float, dict | None]] = {}      # email -> (when, user): access changes apply within 5 s
 
 
@@ -86,6 +87,9 @@ def install(app):
         u = current_user(request.session)
         if u and u.get("hasAccess"):
             request.state.user = u
+            # data/ also holds Google cookies, OAuth secrets and tokens: only media folders are served
+            if path.startswith("/media/") and path.split("/")[2] not in MEDIA_DIRS:
+                return JSONResponse({"detail": "not found"}, status_code=404)
             if path.startswith("/media/") and os.getenv("MEDIA_ACCEL", "0") == "1":
                 # signed in: let Nginx stream the file itself (fast, proper seeking for big videos)
                 from urllib.parse import unquote

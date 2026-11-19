@@ -76,27 +76,6 @@ def youtube_save_client(text: str):
     YT_CLIENT_SECRET.write_text(json.dumps(j), encoding="utf8")
 
 
-def youtube_connect():
-    """Opens the Google consent screen in a browser on this PC, then saves the channel as an account."""
-    from google_auth_oauthlib.flow import InstalledAppFlow
-    from googleapiclient.discovery import build
-    flow = InstalledAppFlow.from_client_secrets_file(str(YT_CLIENT_SECRET), YT_SCOPES)
-    creds = flow.run_local_server(port=0, prompt="consent", open_browser=True,
-                                  success_message="YouTube connected. You can close this tab and go back to AutoSocial.")
-    yt = build("youtube", "v3", credentials=creds, cache_discovery=False)
-    items = yt.channels().list(part="snippet", mine=True).execute().get("items", [])
-    if not items:
-        raise RuntimeError("this Google account has no YouTube channel")
-    ch = items[0]
-    existing = db.find_one("accounts", {"platform": "youtube", "external_id": ch["id"]})
-    if existing:
-        db.update("accounts", {"id": existing["id"]}, credentials=creds.to_json(), name=ch["snippet"]["title"])
-        return existing["id"]
-    return db.insert("accounts", dict(platform="youtube", name=ch["snippet"]["title"], external_id=ch["id"],
-                                      credentials=creds.to_json(), enabled=1,
-                                      slots=db.FIELDS["accounts"]["slots"], privacy="public", created_at=time.time()))
-
-
 def youtube_is_web_client():
     return "web" in _client_config()
 
@@ -502,6 +481,10 @@ def queue_post(mid, acc, when=None):
 
 class Scheduler:
     async def run(self):
+        # an upload cut off by a restart may or may not have landed: mark it failed (Retry is one click),
+        # never re-post it automatically
+        await asyncio.to_thread(db.update, "posts", {"status": "posting"}, status="failed",
+                                error="interrupted by a restart; check the channel before retrying")
         while True:
             try:
                 cfg = db.settings()
@@ -538,14 +521,17 @@ class Scheduler:
         await asyncio.to_thread(self._post_sync, post_id)
 
     def _post_sync(self, post_id):
-        p = db.find_one("posts", {"id": post_id})
+        # claim in one atomic step, so a double click or the scheduler loop can't upload the same post twice
+        p = db._norm("posts", db.col("posts").find_one_and_update(
+            {"id": post_id, "status": {"$in": ["scheduled", "failed"]}}, {"$set": {"status": "posting", "error": None}}))
+        if not p:
+            return
         m = db.moment(p["moment_id"])
         acc = db.find_one("accounts", {"id": p["account_id"]}) if p.get("account_id") else \
             db.find_one("accounts", {"platform": p["platform"]}, sort=[("id", 1)])
         if not acc:
             db.update("posts", {"id": post_id}, status="failed", error="account removed")
             return
-        db.update("posts", {"id": post_id}, status="posting")
         publish("posts", None)
         try:
             try:

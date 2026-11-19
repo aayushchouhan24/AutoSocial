@@ -65,7 +65,6 @@ FFPROBE = os.getenv("FFPROBE", shutil.which("ffprobe") or "ffprobe")
 PYTHON = sys.executable
 
 YT_CLIENT_SECRET = DATA / "youtube_client_secret.json"
-YT_TOKEN = DATA / "youtube_token.json"
 
 PER_SOURCE_KEYS = ("detect_threshold", "cooldown_sec", "max_queue_wait_min", "judge_min_confidence",
                    "critic_reject_below", "auto_approve_min_virality")

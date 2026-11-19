@@ -31,9 +31,8 @@ def _push(msg):
             pass
 
 
-def publish(kind: str, data):
-    """Safe to call from any thread."""
-    msg = {"type": kind, "data": data, "ts": time.time()}
+def on_loop(fn, *args):
+    """Run fn on the app's event loop; safe to call from any thread (asyncio objects are not thread-safe)."""
     if _loop is None:
         return
     try:
@@ -41,9 +40,14 @@ def publish(kind: str, data):
     except RuntimeError:
         running = None
     if running is _loop:
-        _push(msg)
+        fn(*args)
     else:
-        _loop.call_soon_threadsafe(_push, msg)
+        _loop.call_soon_threadsafe(fn, *args)
+
+
+def publish(kind: str, data):
+    """Safe to call from any thread."""
+    on_loop(_push, {"type": kind, "data": data, "ts": time.time()})
 
 
 def log(msg: str, level: str = "info"):

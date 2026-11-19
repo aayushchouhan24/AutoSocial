@@ -29,7 +29,7 @@ from pydantic import BaseModel
 
 from . import db, longform, publisher
 from .config import CLIPS_DIR, DATA, FFMPEG, PYTHON, yt_cookie_args
-from .events import log, publish
+from .events import log, on_loop, publish
 from .judge import COPY_RULES, _img, ask
 from .media import frame, probe, run, timeline, timeline_text
 from .transcribe import speech_language, transcribe
@@ -513,7 +513,7 @@ class Director:
         return bool(self.cfg().get("dir_enabled", True))
 
     def poke(self):
-        self._wake.set()
+        on_loop(self._wake.set)     # routes call this from worker threads
 
     async def run(self):
         # anything cut off by a restart goes back in the queue

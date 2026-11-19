@@ -23,7 +23,7 @@ from pydantic import BaseModel
 
 from . import db, longform
 from .config import DATA, FFMPEG, PYTHON, yt_cookie_args
-from .events import log, publish
+from .events import log, on_loop, publish
 from .judge import _img, ask
 from .media import frame, probe, run
 
@@ -155,7 +155,7 @@ class Editor:
         self._wake = asyncio.Event()
 
     def poke(self):
-        self._wake.set()
+        on_loop(self._wake.set)     # routes call this from worker threads
 
     async def run(self):
         db.update("eprojects", {"status": {"$in": ["ingesting", "planning", "rendering"]}}, status="queued")
