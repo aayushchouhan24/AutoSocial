@@ -1,0 +1,8 @@
+The .mp3 sound effects in this folder are from Mixkit (https://mixkit.co/free-sound-effects/), used under the
+Mixkit Sound Effects Free License: free for commercial and non-commercial use in videos, no attribution required.
+  whoosh.mp3  - Fast whoosh transition (1490)      whoosh2.mp3 - Cinematic whoosh fast transition (1492)
+  boom.mp3    - Big cinematic impact (788)          impact.mp3  - Cinematic whoosh deep impact (1143)
+  riser.mp3   - Cinematic trailer riser (790)       ding.mp3    - Correct answer tone (2870)
+  scratch.mp3 - Vinyl stop fast scratch (704)       bass.mp3    - Short bass hit (2299)
+  buzzer.mp3  - Wrong answer bass buzzer (948)
+The .wav files are synthesized fallbacks made by the app.

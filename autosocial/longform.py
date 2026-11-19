@@ -277,6 +277,8 @@ def part(src: Path, a: float, b: float, out: Path, narr: Path | None = None, nar
          f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps={FPS},format=yuv420p")
     if sel:
         v += f",select='{sel}',setpts=N/{FPS}/TB"
+    if fx.get("grade", True):                   # light grade: a bit more contrast + colour, crisper detail
+        v += ",eq=contrast=1.06:saturation=1.13:gamma=0.98,unsharp=5:5:0.45"
     if fx.get("crop"):                          # trim the edges where chat boxes / alerts usually sit
         c = float(fx["crop"])
         v += f",crop=iw/{c}:ih/{c},scale={W}:{H}:flags=lanczos"
@@ -328,10 +330,17 @@ def part(src: Path, a: float, b: float, out: Path, narr: Path | None = None, nar
         v += f"{last}null"
     if fx.get("ass"):
         v += f",ass='{_font(Path(fx['ass']))}':fontsdir='{_font(ASSETS / 'fonts')}'"
-    if chapter:                                 # clean label, top-left, first ~3.4 s
+    if chapter:                                 # animated lower-third, top-left: slides in, holds, fades
+        slide = "if(lt(t,0.12),-1600,if(lt(t,0.42),42-(1-(t-0.12)/0.3)*(1-(t-0.12)/0.3)*700,42))"
+        fade = "if(lt(t,3.2),1,max(0,1-(t-3.2)/0.35))"
+        who = (fx.get("who") or "").upper()
+        if who:
+            v += (f",drawtext=fontfile='{_font(FONT)}':textfile='{_txt(tmp.with_name(tmp.name + '_who.txt'), who)}':"
+                  f"expansion=none:fontsize=28:fontcolor=black:box=1:boxcolor=#FFE600:boxborderw=10:"
+                  f"x='{slide}':y=40:alpha='{fade}':enable='between(t,0.1,3.6)'")
         v += (f",drawtext=fontfile='{_font(FONT_BOLD)}':textfile='{_txt(tmp.with_name(tmp.name + '_card.txt'), chapter.replace(chr(10), ' '))}':"
-              f"expansion=none:fontsize=40:fontcolor=white:box=1:boxcolor=black@0.68:boxborderw=18:x=42:y=42:"
-              f"enable='between(t,0.15,3.4)'")
+              f"expansion=none:fontsize=42:fontcolor=white:box=1:boxcolor=black@0.72:boxborderw=16:"
+              f"x='{slide}':y={92 if who else 42}:alpha='{fade}':enable='between(t,0.1,3.6)'")
     for i, (p0, p1, text) in enumerate(fx.get("popups") or []):
         if p0 >= total:
             continue
@@ -341,7 +350,7 @@ def part(src: Path, a: float, b: float, out: Path, narr: Path | None = None, nar
     if credit:
         v += (f",drawtext=fontfile='{_font(FONT_BOLD)}':textfile='{_txt(tmp.with_name(tmp.name + '_cr.txt'), credit.replace(chr(10), ' '))}':"
               f"expansion=none:fontsize=32:fontcolor=white@0.92:box=1:boxcolor=black@0.45:boxborderw=12:x=w-tw-44:y=h-th-40")
-    v += f",fade=t=in:st=0:d=0.2,fade=t=out:st={max(0, total - 0.25):.3f}:d=0.25[v]"
+    v += ("[v]" if fx.get("nofade") else f",fade=t=in:st=0:d=0.2,fade=t=out:st={max(0, total - 0.25):.3f}:d=0.25[v]")
 
     n0, n1 = narr_at, narr_at + narr_len
     dk = (f"if(lt(t,{n0 - 0.3:.3f}),1,if(lt(t,{n0:.3f}),1-(1-{duck})*(t-{n0 - 0.3:.3f})/0.3,"
@@ -424,6 +433,32 @@ def preview(src: Path, out: Path):
     return out
 
 
+TRANSITIONS = ["smoothleft", "fadeblack", "zoomin", "slideleft", "fade", "smoothright", "circleopen"]
+
+
+def concat_xfade(parts, out: Path, td=0.35):
+    """Join the parts with real transitions (xfade video + acrossfade audio). Returns each part's start time in
+    the final video (they overlap by td)."""
+    durs = [probe(p)["duration"] for p in parts]
+    if len(parts) < 2:
+        concat(parts, out)
+        return [0.0]
+    cmd = FF[:]
+    for p in parts:
+        cmd += ["-i", str(p)]
+    fc, vlast, alast, off, starts = [], "[0:v]", "[0:a]", 0.0, [0.0]
+    for i in range(1, len(parts)):
+        off += durs[i - 1] - td
+        starts.append(off)
+        kind = "fadeblack" if i == len(parts) - 1 else TRANSITIONS[(i - 1) % len(TRANSITIONS)]
+        fc.append(f"{vlast}[{i}:v]xfade=transition={kind}:duration={td}:offset={off:.3f}[v{i}]")
+        fc.append(f"{alast}[{i}:a]acrossfade=d={td}:c1=tri:c2=tri[a{i}]")
+        vlast, alast = f"[v{i}]", f"[a{i}]"
+    run(cmd + ["-filter_complex", ";".join(fc), "-map", vlast, "-map", alast, *_venc(), *AUD,
+               "-movflags", "+faststart", str(out)], timeout=3600)
+    return starts
+
+
 def concat(parts, out: Path):
     lst = out.with_suffix(".txt")
     lst.write_text("".join(f"file '{Path(p).as_posix()}'\n" for p in parts), encoding="utf8")
@@ -434,15 +469,41 @@ def concat(parts, out: Path):
 
 
 # ---------------------------------------------------------------- thumbnail
-def thumbnail(src: Path, t: float, text: str, out: Path):
-    """1280x720 YouTube thumbnail: punchy frame + 2 lines of big yellow text with a thick outline."""
-    lines = wrap(str(text).upper(), 13, 2)
-    n = lines.count("\n") + 1
-    vf = (f"scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,"
-          f"eq=contrast=1.12:saturation=1.45:brightness=0.02,unsharp=5:5:0.9,"
-          + _lines(out.with_name(out.stem + "_t"), lines, FONT, 122, "#FFE600", "56", f"h-56-{n}*126", borderw=12))
-    run(FF + ["-ss", f"{max(0, t):.2f}", "-i", str(src), "-frames:v", "1", "-vf", vf, "-q:v", "2", str(out)])
-    for f in out.parent.glob(out.stem + "_t_l*.txt"):
+def thumbnail(src: Path, t: float, text: str, out: Path, face=None):
+    """1280x720 YouTube thumbnail: graded frame with a vignette, the streamer's face cut out big on the right
+    (white outline) when there's a facecam, and two lines of huge text on the left (white + yellow)."""
+    words = str(text).upper().split()
+    half = max(1, (len(words) + 1) // 2)
+    l1, l2 = " ".join(words[:half]), " ".join(words[half:])
+    fs = 118 if max(len(l1), len(l2)) <= 10 else 96
+    tmp = out.with_name(out.stem + "_t")
+    base = (f"scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,"
+            f"eq=contrast=1.14:saturation=1.45:brightness=0.02,unsharp=5:5:0.9,vignette=PI/4.5")
+    txt = (f"drawtext=fontfile='{_font(FONT)}':textfile='{_txt(tmp.with_name(tmp.name + '_1.txt'), l1)}':expansion=none:"
+           f"fontsize={fs}:fontcolor=white:borderw=12:bordercolor=black:shadowx=6:shadowy=6:shadowcolor=black@0.6:"
+           f"x=50:y=h-{2 * fs + 90}")
+    if l2:
+        txt += (f",drawtext=fontfile='{_font(FONT)}':textfile='{_txt(tmp.with_name(tmp.name + '_2.txt'), l2)}':expansion=none:"
+                f"fontsize={fs}:fontcolor=#FFE600:borderw=12:bordercolor=black:shadowx=6:shadowy=6:shadowcolor=black@0.6:"
+                f"x=50:y=h-{fs + 70}")
+    if face and face.get("fcx") is not None and face.get("fw"):
+        # tight portrait crop around the detected face (head + shoulders), not the whole webcam box
+        fw_, fh_ = min(0.5, face["fw"] * 3.0), min(0.9, face["fh"] * 2.8)
+        face = {"x": min(1 - fw_, max(0.0, face["fcx"] - fw_ / 2)), "y": min(1 - fh_, max(0.0, face["fcy"] - fh_ * 0.42)),
+                "w": fw_, "h": fh_}
+    if face and face.get("w", 0) > 0.03:
+        # face crop from the source frame, scaled to 75% of the height, white outline, right side
+        fw_, fh_ = face["w"], face["h"]
+        th = 540
+        tw = int(th * (fw_ * 16) / (fh_ * 9)) // 2 * 2
+        fc = (f"[0:v]split=2[a][b];[a]{base}[bg];"
+              f"[b]crop=iw*{fw_:.4f}:ih*{fh_:.4f}:iw*{face['x']:.4f}:ih*{face['y']:.4f},scale={tw}:{th},"
+              f"eq=contrast=1.1:saturation=1.3,pad={tw + 16}:{th + 16}:8:8:white[f];"
+              f"[bg][f]overlay=W-w-40:H-h-40,{txt}")
+        run(FF + ["-ss", f"{max(0, t):.2f}", "-i", str(src), "-frames:v", "1", "-filter_complex", fc, "-q:v", "2", str(out)])
+    else:
+        run(FF + ["-ss", f"{max(0, t):.2f}", "-i", str(src), "-frames:v", "1", "-vf", base + "," + txt, "-q:v", "2", str(out)])
+    for f in out.parent.glob(out.stem + "_t_*.txt"):
         f.unlink(missing_ok=True)
     return out
 

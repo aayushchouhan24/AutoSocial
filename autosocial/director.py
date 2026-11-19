@@ -381,7 +381,7 @@ class Popup(BaseModel):
 
 class Hit(BaseModel):
     t: float
-    kind: Literal["boom", "ding", "whoosh", "riser"]
+    kind: Literal["boom", "impact", "ding", "whoosh", "riser", "scratch", "bass", "buzzer"]
 
 
 class ItemEdit(BaseModel):
@@ -485,8 +485,9 @@ being spammy:
   the action, only for a big visual reveal (0-1 per item, most items 0). Never during the setup.
 - popups: 0-2 big meme texts (max 5 words) at the payoff that ADD a joke or the punchline, never repeat the
   captions. Most items need 0 or 1.
-- sfx: 0-3 hits timed to the frame: "boom" on a payoff/shock, "ding" on a clever/correct thing, "riser" before a
-  reveal, "whoosh" on a fast cut. Less is more.
+- sfx: 0-3 hits timed to the frame (real sound effects): "impact" or "boom" on a big payoff/crash/shock,
+  "bass" on a punchline, "scratch" (record scratch) right when something goes wrong or awkward, "buzzer" on a
+  fail, "ding" on a clever/correct thing, "riser" 1-2 s before a reveal, "whoosh" on a fast move. Less is more.
 - music: "none" for moments (the streamer's audio is the star), "chill" or "hype" under voiceover items.
 - cold_open_music: the bed under the cold open (usually "hype").
 All times are seconds in the SOURCE FILE and must lie inside the item's in/out window."""
@@ -1379,7 +1380,10 @@ class Director:
         if self.cfg().get("dir_captions", False) and ed.get("captions") and s.get("words"):
             fx["ass"] = longform.captions_ass(s["words"], a, b, work / f"cap{k}.ass")
         fc = s.get("facecam") or {}
-        ov = s.get("overlays") or {}
+        ov = dict(s.get("overlays") or {})
+        fc_box = s.get("facecam") or {}
+        if fc_box.get("w"):                  # the face detector's webcam box is tighter than the AI's
+            ov["face"] = {k: fc_box[k] for k in ("x", "y", "w", "h")}
         fx["overlays"] = ov
         # "face" moments: the facecam pops out bigger (the signature move); "center": a rare punch-in
         fx["pip"] = [(z["t"] - a, z["t"] - a + max(1.5, min(3.5, z["dur"] + 0.8)))
@@ -1419,11 +1423,14 @@ class Director:
             self.busy = f"Writing and editing: {plan['title']}"
             _upd("dvideos", vid, status="voicing", error=None, thumb_path=str(thumb), parts=[], voice_lines={})
             await self._prepare_segments(vid, segs)
+            thumb = await asyncio.to_thread(longform.thumbnail, Path(ts_["path"]), plan["thumb_t"], plan["thumb_text"],
+                                            work / "thumb.jpg", (ts_.get("facecam") or (ts_.get("overlays") or {}).get("face")))
+            _upd("dvideos", vid, thumb_path=str(thumb))
             if not plan.get("doctored"):
                 plan, edit = await self._doctor_and_edit(vid, plan, segs)
                 plan["doctored"], plan["edit"] = True, edit
                 thumb = await asyncio.to_thread(longform.thumbnail, Path(ts_["path"]), plan["thumb_t"], plan["thumb_text"],
-                                                work / "thumb.jpg")
+                                                work / "thumb.jpg", (ts_.get("facecam") or (ts_.get("overlays") or {}).get("face")))
                 _upd("dvideos", vid, plan=plan)
             edits = {e["segment_id"]: e for e in ((plan.get("edit") or {}).get("items") or [])}
             # voiceover: every line in one go on the GPU (model loads once)
@@ -1456,6 +1463,8 @@ class Director:
             mood = ((plan.get("edit") or {}).get("cold_open_music") or "hype")
             hfx = self._fx({"mode": "voiceover"}, {"music": mood, "captions": False}, tseg, ta, tb, work, 0, mstate) \
                 if mood != "none" else {"overlays": tseg.get("overlays") or {}}     # chat blurred here too
+            hfx["nofade"] = True
+            hfx["who"] = tseg.get("channel")
             hp = work / "p000.mp4"
             hook_card = None if vo.get("hook") else (plan.get("hook") or "")[:70] or None
             hd = await asyncio.to_thread(longform.part, mont, ta, tb, hp, *(vo.get("hook") or (None, 0)),
@@ -1491,6 +1500,7 @@ class Director:
                         pos = mstate.setdefault("sting_pos", 30.0)
                         fx["sting"] = (st["path"], pos)
                         mstate["sting_pos"] = (pos + 3.0) % max(60, (st.get("duration") or 180) - 40)
+                fx["nofade"], fx["who"] = True, s.get("channel")
                 p = work / f"p{k + 1:03d}.mp4"
                 d = await asyncio.to_thread(longform.part, Path(s["path"]), a, b, p, narr, nl, 0.3,
                                             it.get("card") or it["chapter"], credit(s), True, duck, fx)
@@ -1505,7 +1515,14 @@ class Director:
             t += await asyncio.to_thread(longform.still, still, op, *(vo.get("outro") or (None, 0)),
                                          (None if vo.get("outro") else plan.get("outro")) or "NEW GTA 6 VIDEOS EVERY DAY")
             parts.append(op)
-            final = await asyncio.to_thread(longform.concat, parts, work / "final.mp4")
+            self._vstage(vid, "Joining with transitions", 96, 120, parts=done)
+            starts = await asyncio.to_thread(longform.concat_xfade, parts, work / "final.mp4")
+            final = work / "final.mp4"
+            # timeline after the overlapping transitions: chapters and moment bounds move to the real starts
+            pd = [probe(p_)["duration"] for p_ in parts]
+            t = starts[-1] + pd[-1]
+            chapters = [(0.0, "Intro")] + [(starts[i + 1], it["chapter"]) for i, it in enumerate(plan["items"])]
+            bounds = [(starts[i + 1], starts[i + 1] + pd[i + 1] - 0.35, i) for i in range(len(plan["items"]))]
             self._vstage(vid, "Making the preview for the panel", 98, 30)
             try:
                 await asyncio.to_thread(longform.preview, final, work / "preview.mp4")
