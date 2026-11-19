@@ -384,7 +384,7 @@ class Editor:
         from . import music as music_mod
         track = None
         if plan.get("music") and plan["music"] in names and names[plan["music"]]["kind"] == "music":
-            track = {"path": str(d / "files" / plan["music"]), "id": "upload", "duration": probe(d / "files" / plan["music"])["duration"]}
+            track = {"path": str(d / "files" / plan["music"]), "id": "upload", "duration": (await asyncio.to_thread(probe, d / "files" / plan["music"]))["duration"]}
         elif plan.get("music") == "auto" and plan.get("music_mood") != "none":
             track = music_mod.pick(plan.get("music_mood") or "inspiring")
         made = await self._scenes(pid, p, plan, scene_ix, size, work, cfg) if scene_ix else {}
@@ -423,14 +423,14 @@ class Editor:
         _stage(pid, f"Rendering {n_shots} shots", 70)
         await asyncio.gather(*[shot_part(k, s) for k, s in enumerate(plan["shots"])])
         if plan.get("end_card") and "mg_end.mov" in mo and plan["shots"][-1].get("file"):
-            still = await asyncio.to_thread(frame, parts[-1], max(0, probe(parts[-1])["duration"] - 0.5), work / "still.jpg", 1920)
+            still = await asyncio.to_thread(frame, parts[-1], max(0, (await asyncio.to_thread(probe, parts[-1]))["duration"] - 0.5), work / "still.jpg", 1920)
             op = work / "p999.mp4"
             await asyncio.to_thread(longform.still, still, op, None, 0, "", mo["mg_end.mov"])
             parts.append(op)
         _stage(pid, "Joining with transitions", 90)
         final16 = work / "final16.mp4"
         starts = await asyncio.to_thread(longform.concat_xfade, parts, final16)
-        durs = [probe(x)["duration"] for x in parts]
+        durs = [p_["duration"] for p_ in await asyncio.to_thread(lambda: [probe(x) for x in parts])]
         self._timeline = {"shots": [(k, starts[k], durs[k]) for k in range(min(len(starts), len(plan["shots"])))]}
         final = d / f"edit_v{len(p.get('history') or []) + 1}.mp4"
         if p.get("aspect") in ("9:16", "1:1") and not native:
@@ -455,7 +455,7 @@ class Editor:
         _stage(pid, "Preview + thumbnail", 96)
         prev = final.with_name(final.stem + "_preview.mp4")
         await asyncio.to_thread(longform.preview, final, prev)
-        thumb = await asyncio.to_thread(frame, final, min(2.0, probe(final)["duration"] / 3), d / "thumb.jpg", 960)
+        thumb = await asyncio.to_thread(frame, final, min(2.0, (await asyncio.to_thread(probe, final))["duration"] / 3), d / "thumb.jpg", 960)
         shutil.rmtree(work, ignore_errors=True)
         return final, prev, thumb
 
@@ -562,7 +562,7 @@ class Editor:
             _upd(pid, status="rendering")
             final, prev, thumb = await self.render(pid, plan)
         final, prev, thumb, qa, plan = best["final"], best["prev"], best["thumb"], best["qa"], best["plan"]
-        dur = probe(final)["duration"]
+        dur = (await asyncio.to_thread(probe, final))["duration"]
         p = db.find_one("eprojects", {"id": pid})
         hist = [h for h in (p.get("history") or []) if h.get("render_path") != str(final)] + [
             {"render_path": str(final), "preview_path": str(prev), "ts": time.time(), "feedback": p.get("feedback"), "title": plan["title"], "qa": qa}]

@@ -1582,7 +1582,7 @@ class Director:
             starts = await asyncio.to_thread(longform.concat_xfade, parts, work / "final.mp4")
             final = work / "final.mp4"
             # timeline after the overlapping transitions: chapters and moment bounds move to the real starts
-            pd = [probe(p_)["duration"] for p_ in parts]
+            pd = [x["duration"] for x in await asyncio.to_thread(lambda: [probe(p_) for p_ in parts])]
             t = starts[-1] + pd[-1]
             chapters = [(0.0, "Intro")] + [(starts[i + 1], it["chapter"]) for i, it in enumerate(plan["items"])]
             bounds = [(starts[i + 1], starts[i + 1] + pd[i + 1] - 0.35, i) for i in range(len(plan["items"]))]
