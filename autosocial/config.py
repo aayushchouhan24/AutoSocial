@@ -163,6 +163,7 @@ DEFAULT_SETTINGS = {
     "dead_air_min_sec": 1.4,
     # --- Director: one long video per YouTube channel per day + extra Shorts, from past streams/gameplay
     "dir_enabled": True,
+    "dir_auto_post": False,          # long videos post only after you approve them on the Director page
     "dir_post_time": "14:30",        # UTC (= 20:00 IST); planned 5 h before
     "dir_video_minutes": 10,         # target length of the long videos
     "dir_min_segment_score": 45,     # library moments below this are dropped

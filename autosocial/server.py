@@ -501,6 +501,8 @@ async def director_video(vid: int, action: str):
         if v["status"] != "ready":
             raise HTTPException(400, "the video isn't ready yet")
         asyncio.create_task(director.post_due(vid, force=True))
+    elif action in ("approve", "unapprove"):
+        db.update("dvideos", {"id": vid}, approved=(action == "approve"))
     elif action == "make":                   # make it anyway (below the critic's bar) or retry a failed render
         if v["status"] not in ("rejected", "failed", "ready"):
             raise HTTPException(400, f"can't remake while {v['status']}")

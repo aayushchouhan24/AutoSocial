@@ -407,7 +407,7 @@ function dvideoCard(v) {
     ${v.video_url ? `<video src="${v.video_url}" controls preload="metadata" poster="${v.thumb_url || ""}"></video>`
       : v.thumb_url ? `<img src="${v.thumb_url}" alt="">` : `<div class="dvid-ph"><div style="text-align:center">${dbadge(v.status)}<div class="muted xs" style="margin-top:6px">Thumbnail appears when making starts</div></div></div>`}
     <div class="vbody">
-      <div class="row" style="gap:6px;justify-content:space-between"><span class="row" style="gap:6px">${dbadge(v.status)}${v.score ? `<span class="badge ${v.score >= 75 ? "ok" : v.score >= 60 ? "info" : "warn"}">critic ${v.score}</span>` : ""}</span>
+      <div class="row" style="gap:6px;justify-content:space-between"><span class="row" style="gap:6px">${dbadge(v.status)}${v.score ? `<span class="badge ${v.score >= 75 ? "ok" : v.score >= 60 ? "info" : "warn"}">critic ${v.score}</span>` : ""}${v.qa ? `<span class="badge ${v.qa.score >= 75 ? "ok" : v.qa.score >= 60 ? "info" : "warn"}" title="${esc(v.qa.summary || "")}">QA ${v.qa.score}</span>` : ""}</span>
         <span class="muted xs">${esc(v.account_name)} · ${esc(when)} · ${v.duration ? fmtDur(v.duration) : "~" + fmtDur(planned) + " planned"}</span></div>
       <div class="vtitle" style="font-size:14px">${esc(p.title || "Untitled")}</div>
       <div class="muted sm">${p.format ? `<span class="badge">${esc(p.format.replace("_", " "))}</span> ` : ""}${esc(p.angle || "")}</div>
@@ -415,7 +415,8 @@ function dvideoCard(v) {
         : v.status === "planned" ? `<div class="muted xs">Waiting to be made (voiceover + render take about ${Math.round((p.items || []).length * 0.5 + 3)} min)</div>` : ""}
       ${v.error ? `<div class="sm" style="color:var(--destructive)">${esc(v.error.slice(0, 220))}</div>` : ""}
       <div class="row" style="gap:6px">
-        ${v.status === "ready" ? `<button class="btn sm" data-dv="post" data-id="${v.id}">Post now</button>` : ""}
+        ${v.status === "ready" ? (v.approved ? `<span class="badge ok">approved, posts ${hm(v.post_at)}</span><button class="btn sm ghost" data-dv="unapprove" data-id="${v.id}">Unapprove</button>`
+          : `<button class="btn sm" data-dv="approve" data-id="${v.id}">Approve</button>`) + `<button class="btn sm outline" data-dv="post" data-id="${v.id}">Post now</button>` : ""}
         ${["rejected", "failed"].includes(v.status) ? `<button class="btn sm outline" data-dv="make" data-id="${v.id}">${v.status === "rejected" ? "Make anyway" : "Retry"}</button>` : ""}
         ${v.url ? `<a class="btn sm outline" target="_blank" rel="noopener" href="${esc(v.url)}">Watch on YouTube</a>` : ""}
         ${v.full_url ? `<a class="btn sm ghost" href="${v.full_url}" target="_blank" rel="noopener">Full quality</a>` : ""}
@@ -427,6 +428,7 @@ function dvideoCard(v) {
         <div class="dstory-list">${story}</div>
         <div class="sm"><b>Outro:</b> “${esc(p.outro || "")}”</div>
         ${(v.music || []).length ? `<div class="muted xs" style="margin-top:6px">Music: ${v.music.map(m => `<a href="${esc(m.url)}" target="_blank">${esc(m.title)}</a>`).join(", ")} (NCS, credited in the description)</div>` : ""}
+        ${v.qa ? `<div class="vpanel" style="margin-top:10px"><div class="muted xs" style="margin-bottom:6px">Quality check of the finished video: ${esc(v.qa.summary || "")}</div>${(v.qa.issues || []).length ? `<ul class="issues">${v.qa.issues.map(i => `<li class="${i.severity === "blocker" ? "high" : ""}"><b>${fmtDur(i.t)}</b> ${esc(i.problem)}${i.severity === "blocker" ? " (blocker)" : ""}</li>`).join("")}</ul>` : `<div class="muted xs">No problems found.</div>`}</div>` : ""}
         ${r ? `<div class="vpanel" style="margin-top:10px"><div class="muted xs" style="margin-bottom:6px">What the critic said about the plan</div><div class="vbars">${bars}</div>${(r.issues || []).length ? `<ul class="issues">${r.issues.map(i => `<li>${esc(i)}</li>`).join("")}</ul>` : ""}</div>` : ""}
       </div>
     </div></div>`;
@@ -503,7 +505,7 @@ async function loadDirector() {
     if (a === "delete" && !confirm("Delete this long video and free its moments for other videos?")) return;
     if (a === "post" && !confirm("Upload this video to YouTube now?")) return;
     b.disabled = true; await api(`/api/director/videos/${b.dataset.id}/${a}`, { method: "POST" });
-    toast({ post: "Uploading.", make: "Queued.", delete: "Deleted." }[a]); loadDirector();
+    toast({ post: "Uploading.", make: "Queued.", delete: "Deleted.", approve: "Approved: it posts at the posting time.", unapprove: "Back to draft." }[a]); loadDirector();
   });
 }
 
@@ -677,7 +679,7 @@ const SMETA = [
     ["all_channels_min_score", "Post to all channels at score", "Clips this good go to every channel; others go to one"],
     ["auto_approve_min_confidence", "Min judge confidence", "Only used if the critic didn't run"]]],
   ["Director (long videos)", "One long video per YouTube channel per day from the best stream and gameplay moments, with an English AI voiceover. Strong moments also become Shorts.", [
-    ["dir_enabled", "Director on", ""], ["dir_post_time", "Posting time (UTC)", "14:30 UTC = 20:00 IST. Planned 5 hours before."],
+    ["dir_enabled", "Director on", ""], ["dir_auto_post", "Post long videos without approval", "Off: they wait as drafts until you click Approve"], ["dir_post_time", "Posting time (UTC)", "14:30 UTC = 20:00 IST. Planned 5 hours before."],
     ["dir_video_minutes", "Video length (minutes)", ""], ["dir_min_video_score", "Critic bar for long videos", "Plans the critic scores below this are not made (Make anyway on the Director page)"],
     ["dir_min_segment_score", "Min moment score", "Footage scoring below this is dropped"], ["dir_twitch_min_views", "Min Twitch clip views", "Your watched channels: any"],
     ["dir_youtube_scans_per_day", "Past streams watched per day", "Twitch VODs, YouTube streams and gameplay: transcribed, summarised and mined for footage"],

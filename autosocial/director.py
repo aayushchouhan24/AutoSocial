@@ -365,6 +365,32 @@ OVERLAYS = """You look at frames from a Twitch/YouTube stream of GTA 6 for a vid
 The frames are from the same clip; overlays usually stay in the same place."""
 
 
+class QAIssue(BaseModel):
+    t: float
+    problem: str
+    severity: Literal["blocker", "minor"]
+    remove_moment: bool
+
+
+class QAReport(BaseModel):
+    score: int
+    summary: str
+    issues: List[QAIssue]
+
+
+QA = """You are the final quality check of a GTA 6 YouTube channel before a long video is published. You see
+frames sampled through the FINISHED video (timestamp under each) and audio measurements. Check:
+- nudity or sexual content (YouTube age-restriction): blocker, remove that moment
+- unblurred Twitch/YouTube chat, alerts, donation or goal widgets, social handles: blocker, remove that moment
+- black, frozen, corrupted, letterboxed or very low quality frames; menus, loading screens, desktop: blocker
+- text that is cut off, overlaps other text, covers faces or the action, or is too big: minor (blocker if bad)
+- a moment that doesn't look like GTA 6 gameplay, or that is visually identical to another moment: blocker
+- audio: long silences, clipping, very quiet or very loud parts (from the measurements): minor
+Then score the whole video 0-100 as a viewer would (clear, varied, good-looking, worth watching).
+For every blocker inside a moment set remove_moment = true (the editor will cut that moment and re-render).
+Only report real problems you can see; t = the frame's timestamp in SECONDS (the number after "t=")."""
+
+
 class EditPlan(BaseModel):
     cold_open_music: Literal["hype", "chill", "none"]
     items: List[ItemEdit]
@@ -1144,6 +1170,44 @@ class Director:
                 _upd("dsegments", sid, **upd)
                 s.update(upd)
 
+    async def _qa(self, final, dur, bounds, work):
+        """Frames every ~15 s through the finished video + audio levels -> AI reviewer."""
+        step = max(10.0, dur / 36)
+        imgs, labels = [], []
+        tq = 2.0
+        while tq < dur - 1 and len(imgs) < 40:
+            f = work / f"qa_{int(tq)}.jpg"
+            try:
+                await asyncio.to_thread(frame, final, tq, f, 640)
+                imgs.append(f)
+                k = next((kk for a0, a1, kk in bounds if a0 <= tq < a1), None)
+                labels.append(f"t={int(tq)} seconds ({longform.ts(tq)})" + (f", moment {k + 1}" if k is not None else ", intro/outro"))
+            except Exception:
+                pass
+            tq += step
+        audio = ""
+        try:
+            r = await asyncio.to_thread(subprocess.run, [FFMPEG, "-hide_banner", "-i", str(final), "-af",
+                                                         "ebur128=framelog=quiet,silencedetect=n=-45dB:d=2.5", "-f", "null", "-"],
+                                        capture_output=True, text=True, timeout=900)
+            lines = [l for l in r.stderr.splitlines() if "silence_start" in l or " I:" in l or "LRA:" in l or "Peak:" in l]
+            audio = "\n".join(l.strip() for l in lines[-20:])
+        except Exception as e:
+            audio = f"(audio check failed: {e})"
+        content = []
+        for f, lab in zip(imgs, labels):
+            content += [_img(f), {"type": "text", "text": lab}]
+        content.append({"type": "text", "text": f"Video length {longform.ts(dur)}. AUDIO MEASUREMENTS:\n{audio or '(none)'}"})
+        try:
+            r = await asyncio.to_thread(ask, QA, content, QAReport, self.cfg())
+            return r.parsed_output.model_dump()
+        except Exception as e:
+            log(f"director: QA failed to run: {e}", "warn")
+            return {"score": 0, "summary": f"QA did not run: {e}", "issues": []}
+        finally:
+            for f in imgs:
+                Path(f).unlink(missing_ok=True)
+
     async def _find_overlays(self, path, dur):
         frames = []
         for i, f in enumerate((0.3, 0.7)):
@@ -1270,7 +1334,7 @@ class Director:
                   for (n, _), d in zip(todo, durs)}
             self.busy = f"Rendering: {plan['title']}"
             _upd("dvideos", vid, status="rendering", voice_lines={n: str(p) for n, (p, _) in vo.items()})
-            parts, chapters, t, t0, done = [], [], 0.0, _now(), []
+            parts, chapters, t, t0, done, bounds = [], [], 0.0, _now(), [], []
             mstate = {"used": []}
             self._vstage(vid, "Rendering the cold open", 18, n_items * 30 + 30)
             # cold open: ONE ~6 s teaser of the video's best moment (quick cuts between unrelated clips confuse),
@@ -1323,6 +1387,7 @@ class Director:
                                             it.get("card") or it["chapter"], credit(s), True, duck, fx)
                 parts.append(p)
                 done.append({"name": it["chapter"], "path": str(p), "dur": round(d, 1), "item": k})
+                bounds.append((t, t + d, k))
                 chapters.append((t, it["chapter"]))
                 t += d
             self._vstage(vid, "Outro and final cut", 95, 20, parts=done)
@@ -1342,7 +1407,35 @@ class Director:
             for p, _ in vo.values():
                 p.unlink(missing_ok=True)
             chapters = [c for i, c in enumerate(chapters) if i == 0 or c[0] - chapters[i - 1][0] >= 10]
-            _upd("dvideos", vid, status="ready", render_path=str(final), thumb_path=str(thumb), duration=round(t, 1),
+            self._vstage(vid, "Quality check: AI is watching the finished video", 99, 90)
+            qa = await self._qa(final, t, bounds, work)
+            bad = sorted({k for i in qa.get("issues", []) if i["remove_moment"] and i["severity"] == "blocker"
+                          for a0, a1, k in bounds if a0 <= i["t"] < a1})
+            if bad and not plan.get("qa_round") and len(plan["items"]) - len(bad) >= 5:
+                # cut the failing moments, never use their footage again, render once more
+                for k in bad:
+                    why = "; ".join(i["problem"] for i in qa["issues"] if bounds[k][0] <= i["t"] < bounds[k][1])[:200]
+                    db.update("dsegments", {"id": plan["items"][k]["segment_id"]}, status="rejected", used_by=None,
+                              error=f"QA: {why}")
+                plan["items"] = [it for k, it in enumerate(plan["items"]) if k not in bad]
+                plan["hook_flashes"] = [f for f in plan["hook_flashes"] if any(f["segment_id"] == it["segment_id"] for it in plan["items"])] \
+                    or [{"segment_id": plan["items"][-1]["segment_id"], "t": (plan["items"][-1]["in_t"] + plan["items"][-1]["out_t"]) / 2}]
+                if plan["thumb_segment_id"] not in {it["segment_id"] for it in plan["items"]}:
+                    plan["thumb_segment_id"], plan["thumb_t"] = plan["items"][-1]["segment_id"], plan["hook_flashes"][0]["t"]
+                plan["qa_round"] = 1
+                _upd("dvideos", vid, plan=plan, status="planned", qa=qa, stage=f"QA removed {len(bad)} moments, re-rendering")
+                log(f"director: QA removed {len(bad)} moments from #{vid}, re-rendering")
+                for p in [final, work / "preview.mp4"]:
+                    Path(p).unlink(missing_ok=True)
+                self.poke()
+                return
+            blockers = [i for i in qa.get("issues", []) if i["severity"] == "blocker"]
+            _upd("dvideos", vid, status="ready" if not blockers else "rejected",
+                 error=("QA: " + "; ".join(f"{longform.ts(i['t'])} {i['problem']}" for i in blockers[:4])) if blockers else None,
+                 qa=qa)
+            if blockers:
+                log(f"director: QA failed #{vid}: {blockers[0]['problem']}", "warn")
+            _upd("dvideos", vid, status="ready" if not blockers else "rejected", render_path=str(final), thumb_path=str(thumb), duration=round(t, 1),
                  chapters=[[round(a, 1), b] for a, b in chapters], stage="Ready", progress=100, eta=0, parts=[],
                  voice_lines={}, music=[{"title": m["title"], "url": m["url"]} for m in mstate["used"]])
             log(f"director: made \"{plan['title']}\" for {v['account_name']} ({longform.ts(t)})")
@@ -1357,6 +1450,8 @@ class Director:
         for v in db.find("dvideos", q):
             if v["status"] != "ready" or (not force and (_now() < self.post_time(v["day"]) or _now() < (v.get("retry_at") or 0))):
                 continue
+            if not force and not v.get("approved") and not self.cfg().get("dir_auto_post", False):
+                continue                     # long videos are drafts: they post only after you approve them
             acc = db.find_one("accounts", {"id": v["account_id"]})
             if not acc:
                 _upd("dvideos", v["id"], status="failed", error="account removed")
