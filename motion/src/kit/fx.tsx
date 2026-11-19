@@ -94,14 +94,15 @@ export const Shop2D: React.FC<{ y?: number; h?: number; color?: string; name?: s
   </svg>;
 };
 
-/** fog: drifting translucent layers. density 0-1 (1 = white-out); keys [[t, d]] to roll it in */
+/** fog: drifting translucent layers. density 0-1 (1 = thickest); keys [[t, d]] to roll it in. Capped so characters
+ *  stay readable through it; for a full white-out draw a light AbsoluteFill over it */
 export const Fog2D: React.FC<{ density?: number; keys?: [number, number][]; color?: string }> = ({ density = 0.6, keys, color = "#e9eef2" }) => {
   const { W, H } = useWH();
   const t = useT();
   const d = keys && keys.length > 1 ? interpolate(t, keys.map(k => k[0]), keys.map(k => k[1]), { extrapolateLeft: "clamp", extrapolateRight: "clamp" }) : keys ? keys[0][1] : density;
   return <AbsoluteFill style={{ pointerEvents: "none" }}>
-    <AbsoluteFill style={{ background: color, opacity: d * 0.75 }} />
-    <svg width={W} height={H} style={{ position: "absolute", opacity: Math.min(1, d * 1.3) }}>
+    <AbsoluteFill style={{ background: color, opacity: Math.min(0.42, d * 0.5) }} />
+    <svg width={W} height={H} style={{ position: "absolute", opacity: Math.min(0.75, d * 1.1) }}>
       <defs><filter id="fogblur"><feGaussianBlur stdDeviation={W * 0.03} /></filter></defs>
       {Array.from({ length: 10 }, (_, i) => <ellipse key={i} cx={((random("fx" + i) * W * 1.6 + t * (20 + i * 6)) % (W * 1.6)) - W * 0.3}
         cy={H * (0.15 + random("fy" + i) * 0.8)} rx={W * 0.45} ry={H * 0.09} fill={color} opacity={0.55} filter="url(#fogblur)" />)}
