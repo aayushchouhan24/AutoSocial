@@ -77,7 +77,7 @@ function renderHealth() {
   $("#health").innerHTML = `
     <div><span class="dot ${s.chat ? "ok" : "warn"}"></span>Twitch chat ${s.chat ? "connected" : "offline"}</div>
     <div><span class="dot ${s.helix ? "ok" : "warn"}"></span>Twitch API ${s.helix ? "on" : "off"}</div>
-    <div><span class="dot ${rec ? "live" : ""}"></span>${rec} recording · queue ${s.queue ?? 0}</div>`;
+    <div><span class="dot ${rec ? "live" : ""}"></span>${rec} recording · queue ${s.queue ?? 0}</div>${s.paused ? `<div><span class="dot"></span>Shorts, Director and posting paused: Editor is working</div>` : ""}`;
   $("#c-live").textContent = rec || "";
   const c = s.counts || {};
   $("#c-review").textContent = c.review || "";

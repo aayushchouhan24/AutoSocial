@@ -282,3 +282,35 @@ _db["logs"].create_index("at", expireAfterSeconds=7 * 86400)      # logs auto-de
 
 if not exists("accounts", {"platform": "export"}):
     insert("accounts", dict(platform="export", name="Export folder", enabled=1, slots=[], created_at=time.time()))
+
+
+# ---------- "Editor is working" pause
+# While an Editor job runs, the heavy services (shorts pipeline, Director, posting) wait, so the edit gets the
+# CPU/GPU; stream recording and moment detection keep going. Paused time is tracked so queued clips aren't
+# dropped as stale just for waiting out an edit.
+_EBUSY = ["queued", "ingesting", "planning", "rendering"]
+_busy = {"at": 0.0, "on": False, "since": 0.0}
+_pauses: list = []                       # (start, end) of past pauses, newest last
+
+
+def editor_busy():
+    now = time.time()
+    if now - _busy["at"] > 5:
+        on = exists("eprojects", {"status": {"$in": _EBUSY}})
+        if on and not _busy["on"]:
+            _busy["since"] = now
+        if not on and _busy["on"]:
+            _pauses.append((_busy["since"], now))
+            del _pauses[:-50]
+        _busy.update(at=now, on=on)
+    return _busy["on"]
+
+
+def paused_since(ts):
+    """Seconds the heavy services were paused for the Editor after `ts`."""
+    now = time.time()
+    total = sum(max(0.0, e - max(s, ts)) for s, e in _pauses if e > ts)
+    if _busy["on"]:
+        total += now - max(_busy["since"], ts)
+    return total
+

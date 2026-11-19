@@ -78,6 +78,8 @@ class Pipeline:
     async def _worker(self):
         while True:
             _, _, kind, mid = await self.queue.get()
+            while db.editor_busy():                    # an Editor job has the machine; recording/detection go on
+                await asyncio.sleep(15)
             try:
                 if kind == "process":
                     with costs.ref("moment", mid):
@@ -94,7 +96,7 @@ class Pipeline:
     async def _process(self, mid):
         m = db.moment(mid)
         cfg = db.settings()
-        if m["status"] == "detected" and m["trigger"] != "manual" and time.time() - m["end_ts"] > float(per_source(cfg, "max_queue_wait_min", m["channel"])) * 60:
+        if m["status"] == "detected" and m["trigger"] != "manual" and time.time() - m["end_ts"] - db.paused_since(m["end_ts"]) > float(per_source(cfg, "max_queue_wait_min", m["channel"])) * 60:
             self.set_status(mid, "dismissed", error=f"stale: waited over {per_source(cfg, 'max_queue_wait_min', m['channel'])} min in the queue")
             return
         wait = m["end_ts"] + 10 - time.time()          # let the recorder flush the last segment

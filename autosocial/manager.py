@@ -236,7 +236,7 @@ class Manager:
                 "series": list(self.detectors[lg].series)[-180:] if lg in self.detectors else [],
             })
         return {"channels": rows, "helix": self.helix.enabled, "chat": self.chat.connected,
-                "queue": self.pipeline.queue.qsize()}
+                "queue": self.pipeline.queue.qsize(), "paused": db.editor_busy()}
 
 
 def cleanup_finished(grace_min=20):

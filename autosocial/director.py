@@ -510,7 +510,8 @@ class Director:
         return db.settings()
 
     def on(self):
-        return bool(self.cfg().get("dir_enabled", True))
+        # also off while an Editor job runs (it gets the machine); picks up again right after
+        return bool(self.cfg().get("dir_enabled", True)) and not db.editor_busy()
 
     def poke(self):
         on_loop(self._wake.set)     # routes call this from worker threads

@@ -523,6 +523,9 @@ class Scheduler:
         await asyncio.to_thread(db.update, "posts", {"status": "posting"}, status="failed",
                                 error="interrupted by a restart; check the channel before retrying")
         while True:
+            if await asyncio.to_thread(db.editor_busy):    # posting waits while an Editor job runs
+                await asyncio.sleep(20)
+                continue
             try:
                 cfg = db.settings()
                 now = time.time()
