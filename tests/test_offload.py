@@ -50,6 +50,33 @@ def test_offload():
     assert not storage._s3().list_objects_v2(Bucket=storage.BUCKET, Prefix="test-jobs/").get("KeyCount"), "job files left in S3"
 
 
+def test_orphans_and_room():
+    """Dead jobs never fill the worker's slots: has_room sees free slots again once orphans are dropped."""
+    rj, wk = db.col("rjobs"), db.col("workers")
+    rj.delete_many({}), wk.delete_many({})
+    wk.insert_one({"_id": "w1", "ts": time.time(), "slots": 2})
+    offload._alive.update(at=0, name=None)
+    now = time.time()
+    rj.insert_many([{"_id": 1, "status": "running", "worker": "w1", "created_at": now},
+                    {"_id": 2, "status": "queued", "created_at": now},
+                    {"_id": 3, "status": "running", "worker": "w2", "created_at": now}])
+    assert not offload.has_room()
+    offload.drop_orphans("w1")                     # worker w1 restarted: only its own running job dies
+    assert rj.find_one({"_id": 1})["status"] == "abandoned" and rj.find_one({"_id": 3})["status"] == "running"
+    offload.drop_orphans()                         # main restarted: every open job is an orphan
+    assert rj.count_documents({"status": {"$in": ["queued", "running"]}}) == 0 and offload.has_room()
+    rj.insert_one({"_id": 4, "status": "running", "worker": "w1", "created_at": now - 4 * 3600})
+    rj.insert_one({"_id": 5, "status": "running", "worker": "w1", "created_at": now - 4 * 3600})
+    assert offload.has_room(), "jobs older than 3 h must not count"
+    calls = []                                     # spill: worker full -> runs here without queueing
+    rj.insert_many([{"_id": 6, "status": "running", "created_at": now}, {"_id": 7, "status": "queued", "created_at": now}])
+    offload.run("shout", (), {}, [], [], lambda: calls.append(1), spill=True)
+    assert calls == [1] and rj.count_documents({}) == 7
+    rj.delete_many({}), wk.delete_many({})
+    offload._alive.update(at=0, name=None)
+
+
 if __name__ == "__main__":
+    test_orphans_and_room()
     test_offload()
     print("ok")

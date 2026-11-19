@@ -26,6 +26,8 @@ app.mount("/static", StaticFiles(directory=STATIC), name="static")
 auth.install(app)          # Google login; only users with hasAccess on can use the panel
 from . import stats as _stats  # noqa: E402
 _stats.start()             # Stats page sampler: history is ready when the page opens
+from . import offload as _offload  # noqa: E402
+_offload.drop_orphans()    # worker jobs whose waiter died with the previous process
 
 
 class _GZipNotMedia:

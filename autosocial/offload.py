@@ -88,7 +88,20 @@ def has_room():
     if not name:
         return False
     w = db.col("workers").find_one({"_id": name}) or {}
-    return db.col("rjobs").count_documents({"status": {"$in": ["queued", "running"]}}) < (w.get("slots") or 1)
+    return db.col("rjobs").count_documents({"status": {"$in": ["queued", "running"]},
+                                            "created_at": {"$gt": time.time() - 3 * 3600}}) < (w.get("slots") or 1)
+
+
+def drop_orphans(worker_name=None):
+    """Jobs nobody is waiting for any more: on the main server's start (every job's waiter died with the old
+    process), or a worker's own running jobs on its start (they died with it). Left open they fill the worker's
+    slots for good and all work piles up on the main server."""
+    flt = {"status": {"$in": ["queued", "running"]}}
+    if worker_name:
+        flt = {"status": "running", "worker": worker_name}
+    n = db.col("rjobs").update_many(flt, {"$set": {"status": "abandoned"}}).modified_count
+    if n:
+        log(f"offload: dropped {n} orphaned job(s)")
 
 
 def run(kind, args, kwargs, inputs, outputs, local, progress=None, timeout=3 * 3600, spill=False):
@@ -170,6 +183,7 @@ def work_forever(slots=None):
     import threading
     import psutil
     name = socket.gethostname()
+    drop_orphans(name)
     slots = slots or max(1, int(os.getenv("WORKER_SLOTS", "0")) or (psutil.cpu_count() or 4) * 3 // 8)   # 8 cores -> 3 jobs: busy, not thrashing
     busy = []
 
