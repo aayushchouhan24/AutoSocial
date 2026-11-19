@@ -3,7 +3,7 @@ import asyncio
 import json
 import time
 
-from . import costs, db
+from . import costs, db, offload
 from .config import CLIPS_DIR, DATA, RENDERS_DIR
 from .config import per_source
 from .events import log, publish
@@ -193,9 +193,13 @@ class Pipeline:
                                     float(cfg["dead_air_min_sec"])) if cfg["dead_air_cut"] else []
             plan["cuts"] += holes                       # audio dropouts in the recording itself
             out = RENDERS_DIR / str(mid) / f"short_r{rnd}.mp4"
-            async with self.enc:
-                path, thumb, used = await asyncio.to_thread(
-                    render, raw, plan, words, m["channel"], layout, facecam, cfg, out)
+            args = (raw, plan, words, m["channel"], layout, facecam, cfg, out)
+            if offload.worker():                       # the worker server renders it; this server stays free
+                path, thumb, used = await asyncio.to_thread(offload.run, "render_short", args, {}, [raw], [out],
+                                                            lambda: render(*args))
+            else:
+                async with self.enc:
+                    path, thumb, used = await asyncio.to_thread(render, *args)
             plan["_layout"] = used
             cand = {"report": None, "path": path, "thumb": thumb, "plan": dict(plan)}
             if not use_critic:

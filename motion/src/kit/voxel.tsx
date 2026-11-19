@@ -348,8 +348,9 @@ export const orbit = (center: V3, radius: number, height: number, fromDeg: numbe
  *  time: day | golden | sunset | dusk | night | cave, or timeKeys [[t, "sunset"], [t, "night"]] to change over the scene;
  *  fov (default 45, lower = more cinematic); stars at night. */
 export const World: React.FC<{ cam?: [number, number, number, number][]; look?: V3; lookKeys?: [number, number, number, number][];
-  time?: string; timeKeys?: [number, string][]; sky?: string; fog?: boolean; fov?: number; children?: React.ReactNode }> =
-  ({ cam = [[0, 18, 12, 18]], look = [0, 1, 0], lookKeys, time = "day", timeKeys, sky, fog = true, fov = 45, children }) => {
+  time?: string; timeKeys?: [number, string][]; sky?: string; fog?: boolean; fogDensity?: number; fogKeys?: [number, number][];
+  fogColor?: string; fov?: number; children?: React.ReactNode }> =
+  ({ cam = [[0, 18, 12, 18]], look = [0, 1, 0], lookKeys, time = "day", timeKeys, sky, fog = true, fogDensity, fogKeys, fogColor, fov = 45, children }) => {
     const { width, height } = useVideoConfig();
     const t = useT();
     const pos = keyed(t, cam) as V3;
@@ -367,11 +368,12 @@ export const World: React.FC<{ cam?: [number, number, number, number][]; look?: 
     const bg = sky ?? L.sky;
     const dark = new THREE.Color(bg).getHSL({ h: 0, s: 0, l: 0 }).l < 0.2;
     return (
-      <AbsoluteFill style={{ background: `linear-gradient(180deg, ${shade(bg, -0.08)} 0%, ${bg} 55%, ${L.fog} 100%)` }}>
+      <AbsoluteFill style={{ background: (fogDensity ?? 0) > 0.5 || (fogKeys && fogKeys.some(f => f[1] > 0.5)) ? (fogColor ?? L.fog)
+        : `linear-gradient(180deg, ${shade(bg, -0.08)} 0%, ${bg} 55%, ${L.fog} 100%)` }}>
         {dark && <Stars />}
         <ThreeCanvas width={width} height={height} camera={{ fov, position: pos, near: 0.1, far: 400 }} shadows="percentage" gl={{ alpha: true, antialias: true }}>
           <Cam pos={pos} look={tgt} fov={fov} />
-          {fog && <fog attach="fog" args={[L.fog, 30, 110]} />}
+          {fog && <FogCtl color={fogColor ?? L.fog} density={fogKeys ? keyed(t, fogKeys as unknown as [number, ...number[]][])[0] : fogDensity} />}
           <ambientLight intensity={L.amb} color={L.ambC} />
           <hemisphereLight args={[L.sky, "#3b2a1a", L.amb * 0.5]} />
           <directionalLight position={L.sunPos} intensity={L.sunI} color={L.sun} castShadow shadow-mapSize={[2048, 2048]}
@@ -381,6 +383,11 @@ export const World: React.FC<{ cam?: [number, number, number, number][]; look?: 
       </AbsoluteFill>
     );
   };
+// fog: density 0 = light haze (default), 1 = so thick you can barely see an arm's length
+const FogCtl: React.FC<{ color: string; density?: number }> = ({ color, density }) => {
+  const d = Math.max(0, Math.min(1, density ?? 0));
+  return <fog attach="fog" args={[color, 30 * (1 - d) + 0.5 * d, 110 * (1 - d) + 7 * d]} />;
+};
 const Cam: React.FC<{ pos: V3; look: V3; fov: number }> = ({ pos, look, fov }) => {
   const camera = useThree(s => s.camera) as THREE.PerspectiveCamera;
   camera.position.set(...pos);

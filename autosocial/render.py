@@ -1,5 +1,6 @@
 """Vertical 9:16 editor: layout (facecam stack / blur / center), word-by-word captions,
 hook + context card, punch-in zooms, SFX, loudness normalisation, NVENC encode."""
+import os
 import re
 from pathlib import Path
 
@@ -89,7 +90,8 @@ def _enc_args(enc):
         return ["-c:v", "h264_nvenc", "-preset", "p7", "-tune", "hq", "-rc", "vbr", "-cq", "19", "-b:v", "11M",
                 "-maxrate", "16M", "-bufsize", "24M", "-spatial-aq", "1", "-temporal-aq", "1", "-rc-lookahead", "32",
                 "-bf", "3", "-profile:v", "high"]
-    return ["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-profile:v", "high"]
+    # X264_PRESET: the worker server (no GPU encoder) uses a faster preset
+    return ["-c:v", "libx264", "-preset", os.getenv("X264_PRESET", "medium"), "-crf", "18", "-profile:v", "high"]
 
 
 FONTS_DIR = Path(__file__).resolve().parent.parent / "assets" / "fonts"

@@ -453,6 +453,13 @@ MOTION_DIR = ASSETS.parent / "motion"
 
 
 def motion_batch(items, work: Path, concurrency=4):
+    """Remotion overlays for one video: on the worker server when one is alive, else here."""
+    from . import offload
+    return offload.run("motion", (items, work, concurrency), {}, [], [o for _, _, o in items],
+                       lambda: _motion_batch_here(items, work, concurrency))
+
+
+def _motion_batch_here(items, work: Path, concurrency=4):
     """Render Remotion overlays (transparent ProRes 4444) for one video in one go: items = [(id, props, out)].
     Returns the set of outputs that rendered. Missing Node/Remotion = empty set (drawtext fallback)."""
     import json as _json

@@ -215,6 +215,10 @@ class Manager:
             try:
                 await asyncio.to_thread(cleanup_buffer, int(db.setting("buffer_minutes")))
                 await asyncio.to_thread(cleanup_finished)
+                if time.time() - getattr(self, "_mirrored", 0) > 3600:
+                    self._mirrored = time.time()
+                    from . import offload
+                    await asyncio.to_thread(offload.mirror_shared)
             except Exception as e:
                 log(f"cleanup error: {e}", "warn")
 

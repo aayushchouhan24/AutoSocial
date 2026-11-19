@@ -18,6 +18,7 @@ from .events import log
 from .judge import ask
 
 MOTION_DIR = Path(__file__).resolve().parent.parent / "motion"
+STYLE_DIR = Path(__file__).resolve().parent / "styles"
 
 # look -> (label, how to draw it)
 STYLES = {
@@ -29,8 +30,8 @@ STYLES = {
                   "figure), <Room> for basements and caves with <Torch>es, <ArmorStand>s, <Stairs>, <Smoke> from chimneys. "
                   "Cinematic: low fov (35-45), slow orbit() or dolly camera moves, time of day for mood (golden/sunset/dusk/night/"
                   "cave, timeKeys to change it), <Grade> warm or cold, <Vignette>, compose every frame like a film shot."),
-    "roblox": ("Roblox-style blocky", "Roblox-like blocky 3D: <World> with flat colored platforms made of <Block> (type can be any "
-               "CSS color), obby/parkour courses, bright saturated colors, <Blocky skin=\"noob\"> characters doing jump/dance."),
+    "roblox": ("Roblox-style 3D story", "Roblox story-short look: smooth plastic <Avatar>s with drawn faces in a toy <City>, close-up "
+               "reaction shots, bright daylight, fire/flying/strength powers, karaoke captions."),
     "cartoon": ("Flat cartoon", "Flat vector cartoon: bold shapes drawn with SVG/divs, rounded characters (circles, rounded rects) "
                 "with simple faces, bright palette, squash-and-stretch with usePop/spring, playful camera."),
     "kinetic": ("Kinetic typography", "Text-driven motion design: big bold words animating in (<Title>, custom spring text), "
@@ -88,12 +89,31 @@ KIT_DOC = """KIT API (import from "../../kit"; units: px for 2D, grid blocks for
     dance|hammer|cross" actionFrom face scale hat/>: walks along the path; villagers have robes and big noses; "shadow" is a black
     figure with red eyes. Raw three.js JSX (<mesh>, <boxGeometry>, <meshStandardMaterial>, <pointLight>) also works.
 - <Grade from="warm|cold|none" to="warm|cold|none" strength/>: colour grade (over 2D or 3D). <Fade out dur/>: fade to/from black.
+- ROBLOX-LIKE 3D (inside World): <Avatar path={[[t, x, z], ...]} y skin shirt pants hair="messy|spiky|long|cap|bald" hairColor
+    face="smile|grin|laugh|shock|sad|worried|angry|sleepy" faceAt={[[t, face], ...]} accessory="none|halo|crown|headphones|glasses"
+    action="none|wave|jump|cheer|point|laugh|lift|fly|fall|hold|crash" actionFrom look scale/> (about 2.5 units tall; face height
+    y about 2.3); <City seed block shop trees/> toy town, roads along x=0 and z=0, yellow shop near (7, -7);
+    <Fire p size from light/> 3D flame; <Moon p size/>. World also takes fogDensity (0-1) or fogKeys={[[t, d], ...]} and fogColor.
+- 2D SETS AND FX: <Sky top bottom sun={{x, y, r}} moon={{x, y}} stars clouds>children</Sky> (x, y 0-1 of the frame);
+  <Skyline top color seed lit speed/>; <Hills y colors/>; <House2D x y w wall roof lit doorOpen sign/> (x, y = bottom centre px);
+  <Shop2D y h color name/>; <Fog2D density keys={[[t, d]]} color/>; <Flame2D x y size from/>; <LightRays x y color/>;
+  <SpeedLines x y color count/>; <ImpactFrame at/>; <Glow x y r color/>; <Push from to a b ox oy>children</Push> (zoom a shot).
+- CARTOON / ANIME PEOPLE: <Kid beats={[{t, x, y, pose, mood, face}]} scale hair="messy|spiky|ponytail|bob|cap|curly|bald"
+    hairColor skin shirt pants shoes eyesClosed={[t0, t1]} talkFrom talkTo prop="none|map|torch|phone"/> (flat cartoon kid,
+    same poses as Stickman; scale 1.6 = 600 px tall); <AnimeFace x y size hair eyes skin shirt wind
+    expression="calm|determined|smile|shock|sad|tears|angry|closed"/> (dramatic close-up face).
+- EXPLAINER PIECES: <CountUp to from at dur x y size prefix suffix label/>; <MapRoute x y w h route={[[x, y] 0-1]} at dur labels/>;
+  <Timeline items={[{label, sub, at}]} y x w/>; <LowerThird title sub at/>; <Calendar x y size day month header(text) color(header colour) nextDay flipAt/>;
+  <Icon name="fire|bolt|wing|map|home|heart|star|eye|cloud|hand|check|x|muscle|moon|sun|person|clock" x y size color bg at/>;
+  <Phone x y h tilt screen>children</Phone>; <Donut pct x y size color at label/>.
 - <Card title text bg/>: a plain title card.
 From "remotion" you may use AbsoluteFill, Sequence, Img, staticFile, interpolate, spring, random, useCurrentFrame, useVideoConfig."""
 
 SCENE_RULES = """You write ONE scene of a video as a Remotion React component in TypeScript (TSX).
 Output only the file content. Rules:
 - `export default function Scene() { ... }`. No props. Deterministic: no Math.random (use random("seed") from remotion), no Date.
+- interpolate() input ranges must be strictly increasing; for keyframed values use kf(t, [[t0, v0], [t1, v1], ...]).
+- Show each line of narration ONCE: either karaoke/subtitle captions or big on-screen words, never both at the same time.
 - Imports allowed ONLY from "react", "remotion", "../../kit", "@remotion/three", "@react-three/fiber", "three".
   No network, no fetch, no browser storage, no external URLs, no fonts from the web.
 - The frame is {W}x{H} at 30 fps and the scene lasts {SECONDS} s; use the whole frame, keep text inside the middle 90%
@@ -172,11 +192,14 @@ def _strip(code: str) -> str:
 def write_scene(shot, look, ctx, size, cfg, error=None, prev=None):
     """Claude writes the code of one scene. shot: {scene, narration, card, seconds, images, vo: (start, end)}."""
     label, guide = STYLES.get(look, STYLES["kinetic"])
+    skill = STYLE_DIR / f"{look}.md"
+    if skill.exists():                       # the style's full skill: look, camera, text, recipes, don'ts
+        guide = skill.read_text(encoding="utf8")
     w, h = size
     vo = shot.get("vo") or (0, 0)
     sys = (SCENE_RULES.replace("{W}", str(w)).replace("{H}", str(h)).replace("{SECONDS}", f"{shot['seconds']:.1f}")
            .replace("{VO_START}", f"{vo[0]:.2f}").replace("{VO_END}", f"{vo[1]:.2f}") + "\n" + KIT_DOC)
-    text = (f"VIDEO: {ctx['prompt']}\nGUIDELINES: {ctx.get('guide') or '(none)'}\n\nVISUAL STYLE: {label}. {guide}\n\n"
+    text = (f"VIDEO: {ctx['prompt']}\nGUIDELINES: {ctx.get('guide') or '(none)'}\n\nVISUAL STYLE: {label}\n{guide}\n\n"
             f"THIS SCENE ({shot['index'] + 1} of {ctx['count']}, {shot['seconds']:.1f} s):\n{shot['scene']}\n\n"
             f"NARRATION (spoken {vo[0]:.2f}-{vo[1]:.2f} s): {shot.get('narration') or '(none: music only)'}\n"
             f"ON-SCREEN TEXT: {shot.get('card') or '(your call)'}\n"
@@ -268,7 +291,10 @@ def render(shots, look, ctx, size, work: Path, cfg, progress=lambda m: None):
                     codes[i] = _card_code(shots[i], look)
                 (job_dir / f"S{i}.tsx").write_text(codes[i], encoding="utf8")
             progress(["Rendering the scenes", "Fixing scenes that failed", "Rendering simple versions of failed scenes"][rnd])
-            res = _node_render(job_dir, public, size, [shots[i] for i in todo], work, progress)
+            batch = [shots[i] for i in todo]
+            from . import offload
+            res = offload.run("scenes", (job_dir, public, size, batch, work), {}, [job_dir, public], [s["out"] for s in batch],
+                              lambda: _node_render(job_dir, public, size, batch, work, progress), progress=progress)
             errs = {f["id"]: f["error"] for f in res.get("failed", [])}
             if errs:
                 log(f"editor: {len(errs)} scene(s) failed (round {rnd + 1}): {next(iter(errs.values()))[:200]}", "warn")
@@ -283,11 +309,11 @@ def render(shots, look, ctx, size, work: Path, cfg, progress=lambda m: None):
                                                   for i in done]]
                 for i, (ok, problems) in zip(done, looks):
                     if not ok:
-                        log(f"editor: scene {i + 1} looks wrong, redoing: {problems[:160]}")
+                        log(f"editor: scene {i + 1} looks wrong{', redoing' if rnd == 0 else ' after the redo, keeping it'}: {problems[:160]}")
+                        if rnd == 1:                       # a redo is still better than a generic stand-in: keep it
+                            continue
                         Path(shots[i]["out"]).unlink(missing_ok=True)
                         errs[f"S{i}"] = "IT RENDERED BUT LOOKS WRONG (from its frames): " + problems
-                        if rnd == 1:
-                            fallback[i] = True
             if rnd == 0 and errs:
                 bad = [int(k[1:]) for k, e in errs.items() if not e.startswith("stopped:")]
                 with ThreadPoolExecutor(4) as ex:
@@ -316,11 +342,36 @@ def _card_code(shot, look="kinetic"):
     cap = (f'<Caption variant="{"subtitle" if film else "karaoke"}" text={json.dumps(shot["narration"])} start={{{vo[0]:.2f}}} '
            f'end={{{vo[1]:.2f}}} />' if shot.get("narration") else "")
     secs = float(shot.get("seconds") or 5)
-    if look in ("minecraft", "roblox"):
+    if look == "roblox":
+        return ('import React from "react";\nimport { World, City, Avatar, Caption, Vignette, orbit } from "../../kit";\n'
+                f'export default function Scene() {{ return <><World cam={{orbit([0, 2, 0], 9, 1.5, -20, 20, 0, {secs:.2f})}} '
+                'look={[0, 2.2, 0]} fov={40}><City seed="town" /><Avatar path={[[0, -1.2, 0]]} face="smile" />'
+                '<Avatar path={[[0, 1.2, -0.5]]} shirt="#c43b4a" hair="long" hairColor="#7a3b2a" face="grin" /></World>'
+                f'<Vignette strength={{0.35}} />{cap}</>; }}\n')
+    if look == "minecraft":
         return ('import React from "react";\nimport { World, Village, Grade, Vignette, Caption, orbit } from "../../kit";\n'
                 f'export default function Scene() {{ return <><World cam={{orbit([0, 0, -3], 30, 14, -25, 15, 0, {secs:.2f})}} '
                 'look={[0, 2, -3]} time="dusk" fov={40}><Village houses={8} seed="fallback" /></World>'
                 f'<Grade from="cold" /><Vignette />{cap}</>; }}\n')
-    title = json.dumps((shot.get("card") or ("" if film else shot.get("narration")) or "")[:80])
+    if look == "stickman":
+        return ('import React from "react";\nimport { AbsoluteFill } from "remotion";\nimport { Stickman, Ground, Camera, Caption } from "../../kit";\n'
+                'export default function Scene() { return <AbsoluteFill style={{ background: "#fdf6e3" }}><Camera zoom={[1, 1.06]}><Ground y={1500} />'
+                '<Stickman beats={[{ t: 0, x: 380, y: 1500, pose: "walk" }, { t: 2, x: 540, y: 1500, pose: "stand", mood: "happy" }]} scale={2} accessory="cap" />'
+                f'</Camera>{cap}</AbsoluteFill>; }}\n')
+    if look == "cartoon":
+        return ('import React from "react";\nimport { Sky, Hills, House2D, Kid, Caption } from "../../kit";\n'
+                'export default function Scene() { return <Sky top="#7cc2ff" bottom="#e2f3ff" clouds={3}><Hills y={0.62} />'
+                '<House2D x={260} y={1300} w={340} /><House2D x={830} y={1310} w={360} wall="#cfe6c9" roof="#3b6ec4" />'
+                '<Kid beats={[{ t: 0, x: 380, y: 1700, pose: "walk" }, { t: 2, x: 540, y: 1700, pose: "stand", mood: "happy" }]} />'
+                f'{cap}</Sky>; }}\n')
+    if look == "anime":
+        return ('import React from "react";\nimport { AbsoluteFill } from "remotion";\nimport { AnimeFace, Push, Caption } from "../../kit";\n'
+                'export default function Scene() { return <AbsoluteFill style={{ background: "linear-gradient(160deg,#ff9a3c,#c2185b 60%,#311b92)" }}>'
+                f'<Push><AnimeFace x={{540}} y={{900}} size={{950}} expression="calm" /></Push>{cap}</AbsoluteFill>; }}\n')
+    if look == "cinematic":
+        return ('import React from "react";\nimport { Sky, Skyline, LightRays, Fog2D, Film, Vignette, Push, Caption } from "../../kit";\n'
+                'export default function Scene() { return <><Push from={1} to={1.06}><Sky top="#1d2b53" bottom="#ff8e5c" sun={{ x: 0.5, y: 0.62, r: 0.12, color: "#ffb07a" }}>'
+                f'<LightRays x={{0.5}} y={{0.62}} /><Skyline top={{0.55}} color="#151b2e" /><Fog2D density={{0.25}} /></Sky></Push><Film /><Vignette />{cap}</>; }}\n')
+    title = json.dumps((shot.get("card") or ("" if film or shot.get("narration") else shot.get("scene")) or "")[:80])
     return (f'import React from "react";\nimport {{ Card, Caption }} from "../../kit";\n'
             f'export default function Scene() {{ return <>{"<Card title={" + title + "} />" if title != chr(34) * 2 else "<Card title=" + chr(34) + chr(34) + " />"}{cap}</>; }}\n')

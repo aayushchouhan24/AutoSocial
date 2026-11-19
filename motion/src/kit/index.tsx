@@ -254,6 +254,23 @@ const anglesFor = (pose: Pose, t: number): Angles =>
 const mix = (a: Angles, b: Angles, k: number): Angles =>
   Object.fromEntries(Object.keys(a).map(n => [n, (a as any)[n] * (1 - k) + (b as any)[n] * k])) as Angles;
 
+/** where a character is and how it stands at the current time, from its beats (shared by Stickman and Kid) */
+export const useBeats = (beats: Beat[]) => {
+  const t = useT();
+  const bs = [...beats].sort((a, b) => a.t - b.t);
+  let i = 0;
+  while (i < bs.length - 1 && bs[i + 1].t <= t) i++;
+  const A = bs[i], B = bs[Math.min(i + 1, bs.length - 1)];
+  const k = B.t > A.t ? Math.min(1, Math.max(0, (t - A.t) / Math.min(0.35, B.t - A.t))) : 0;
+  const moving = B.t > A.t ? Math.min(1, Math.max(0, (t - A.t) / (B.t - A.t))) : 0;
+  const x = A.x + (B.x - A.x) * Easing.inOut(Easing.quad)(moving), y = A.y + (B.y - A.y) * moving;
+  const travelling = Math.abs(B.x - A.x) > 5 && t < B.t && (A.pose === "walk" || A.pose === "run");
+  const ang = travelling ? anglesFor(A.pose, t) : mix(anglesFor(A.pose, t), anglesFor(B.pose, t), A.pose === B.pose ? 0 : k);
+  const face = (travelling ? Math.sign(B.x - A.x) || 1 : (B.face ?? A.face ?? 1)) as number;
+  const mood = (k > 0.5 ? B.mood : A.mood) ?? "neutral";
+  return { x, y, ang, face, mood, pose: k > 0.5 ? B.pose : A.pose };
+};
+
 /** one keyframe of a stickman's acting: at second t he is at (x, y) (feet, px) in `pose`, facing dir */
 export type Beat = { t: number; x: number; y: number; pose: Pose; face?: 1 | -1; mood?: "happy" | "sad" | "angry" | "shock" | "neutral" };
 
@@ -261,17 +278,7 @@ export type Beat = { t: number; x: number; y: number; pose: Pose; face?: 1 | -1;
 export const Stickman: React.FC<{ beats: Beat[]; scale?: number; color?: string; width?: number; head?: string; accessory?: "none" | "cap" | "tie" | "cape" | "glasses"; talkFrom?: number; talkTo?: number }> =
   ({ beats, scale = 1, color = "#111", width = 9, head, accessory = "none", talkFrom = -1, talkTo = -1 }) => {
     const t = useT();
-    const bs = [...beats].sort((a, b) => a.t - b.t);
-    let i = 0;
-    while (i < bs.length - 1 && bs[i + 1].t <= t) i++;
-    const A = bs[i], B = bs[Math.min(i + 1, bs.length - 1)];
-    const k = B.t > A.t ? Math.min(1, Math.max(0, (t - A.t) / Math.min(0.35, B.t - A.t))) : 0;
-    const moving = B.t > A.t ? Math.min(1, Math.max(0, (t - A.t) / (B.t - A.t))) : 0;
-    const x = A.x + (B.x - A.x) * Easing.inOut(Easing.quad)(moving), y = A.y + (B.y - A.y) * moving;
-    const travelling = Math.abs(B.x - A.x) > 5 && t < B.t && (A.pose === "walk" || A.pose === "run");
-    const ang = travelling ? anglesFor(A.pose, t) : mix(anglesFor(A.pose, t), anglesFor(B.pose, t), A.pose === B.pose ? 0 : k);
-    const face = (travelling ? Math.sign(B.x - A.x) || 1 : (B.face ?? A.face ?? 1)) as number;
-    const mood = (k > 0.5 ? B.mood : A.mood) ?? "neutral";
+    const { x, y, ang, face, mood } = useBeats(beats);
     const r = (d: number) => (d * Math.PI) / 180;
     const seg = (x0: number, y0: number, a1: number, a2: number, L: number) => {
       const x1 = x0 + Math.sin(r(a1)) * L, y1 = y0 + Math.cos(r(a1)) * L;
@@ -315,6 +322,10 @@ export const Ground: React.FC<{ y: number; color?: string; width?: number }> = (
 
 // 3D voxel worlds (Minecraft-like / Roblox-like): see voxel.tsx
 export * from "./voxel";
+export * from "./roblox";
+export * from "./fx";
+export * from "./toon";
+export * from "./info";
 
 // ------------------------------------------------------------------ fallback scene (used when a scene's code fails)
 export const Card: React.FC<{ title: string; text?: string; bg?: [string, string] }> = ({ title, text, bg = ["#0f172a", "#312e81"] }) => (
