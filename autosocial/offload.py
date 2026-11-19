@@ -170,7 +170,7 @@ def work_forever(slots=None):
     import threading
     import psutil
     name = socket.gethostname()
-    slots = slots or max(1, int(os.getenv("WORKER_SLOTS", "0")) or (psutil.cpu_count() or 4) // 3)
+    slots = slots or max(1, int(os.getenv("WORKER_SLOTS", "0")) or (psutil.cpu_count() or 4) * 3 // 8)   # 8 cores -> 3 jobs: busy, not thrashing
     busy = []
 
     def beat():
