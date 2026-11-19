@@ -620,6 +620,14 @@ def costs_aws(period: str = "month", group: str = "service", group2: str = "", s
             "credits_left": costs.credits_left()}
 
 
+@app.get("/api/costs/instances")
+def costs_instances(period: str = "month", start: str = "", end: str = "", refresh: bool = False):
+    from . import costs
+    if refresh:
+        costs.db.col("cost_cache").delete_many({"_id": {"$regex": "^instances\\|"}})
+    return costs.instances(period, start or None, end or None)
+
+
 @app.get("/api/logs")
 def logs(limit: int = 200):
     return db.logs(limit)

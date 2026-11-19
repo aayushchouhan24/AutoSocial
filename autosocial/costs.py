@@ -86,7 +86,13 @@ def _s3_gb():
 
 
 GROUPS = {"service": "SERVICE", "region": "REGION", "usage": "USAGE_TYPE", "instance": "INSTANCE_TYPE",
-          "operation": "OPERATION", "type": "RECORD_TYPE"}
+          "operation": "OPERATION", "type": "RECORD_TYPE", "name": "TAG:Name"}
+
+
+def _gb(group):
+    """Cost Explorer GroupBy entry: a dimension, or a tag for TAG:<key> (needs that cost allocation tag active)."""
+    g = GROUPS[group]
+    return {"Type": "TAG", "Key": g[4:]} if g.startswith("TAG:") else {"Type": "DIMENSION", "Key": g}
 PERIODS = ("month", "last_month", "7d", "30d", "90d", "12m", "year", "lifetime", "custom")
 
 
@@ -145,7 +151,7 @@ def aws_bill(period="month", group="service", now=None, group2="", start=None, e
         ce = boto3.client("ce", region_name="us-east-1")
         no_credits = {"Not": {"Dimensions": {"Key": "RECORD_TYPE", "Values": ["Credit", "Refund"]}}}
         # charges before credits (credits would net most lines to 0)
-        gb = [{"Type": "DIMENSION", "Key": GROUPS[group]}] + ([{"Type": "DIMENSION", "Key": GROUPS[group2]}] if group2 else [])
+        gb = [_gb(group)] + ([_gb(group2)] if group2 else [])
         kw = {} if "type" in (group, group2) else {"Filter": no_credits}
         sums, subs, token = {}, {}, None
         while True:                                   # every page: all regions, all services, all usage types
@@ -153,13 +159,14 @@ def aws_bill(period="month", group="service", now=None, group2="", start=None, e
                                       GroupBy=gb, **kw, **({"NextPageToken": token} if token else {}))
             for t in r["ResultsByTime"]:
                 for g in t["Groups"]:
-                    k = g["Keys"][0] or "(none)"
+                    k = (g["Keys"][0] or "").split("$", 1)[-1] or ("(no Name tag)" if group == "name" else "(none)")
                     cost, qty = float(g["Metrics"]["UnblendedCost"]["Amount"]), float(g["Metrics"]["UsageQuantity"]["Amount"])
                     u = sums.setdefault(k, [0.0, 0.0])
                     u[0] += cost
                     u[1] += qty
                     if group2:
-                        s2 = subs.setdefault(k, {}).setdefault(g["Keys"][1] or "(none)", [0.0, 0.0])
+                        k2 = (g["Keys"][1] or "").split("$", 1)[-1] or ("(no Name tag)" if group2 == "name" else "(none)")
+                        s2 = subs.setdefault(k, {}).setdefault(k2, [0.0, 0.0])
                         s2[0] += cost
                         s2[1] += qty
             token = r.get("NextPageToken")
@@ -185,6 +192,88 @@ def aws_bill(period="month", group="service", now=None, group2="", start=None, e
             return aws_bill(period, group, now, group2, start, end, _months=13)   # multi-year history isn't on
         data = {"rows": [], "days": [], "total": None, "ok": False, "error": str(e)[:300], "period": period, "group": group,
                 "group2": group2}
+    db.col("cost_cache").replace_one({"_id": key}, {"_id": key, "ts": now, "data": data}, upsert=True)
+    return {**data, "fetched": now}
+
+
+_PRICE_FILTERS = [("operatingSystem", "Linux"), ("tenancy", "Shared"), ("preInstalledSw", "NA"), ("capacitystatus", "Used")]
+
+
+def _hourly(itype, region, windows=False):
+    """On-demand $/hour for an instance type in a region (AWS Pricing API, cached 7 days)."""
+    key = f"price|{itype}|{region}|{'win' if windows else 'linux'}"
+    hit = db.col("cost_cache").find_one({"_id": key})
+    if hit and time.time() - hit["ts"] < 7 * 86400:
+        return hit["usd"]
+    import json as _json
+    import boto3
+    usd = None
+    try:
+        f = [{"Type": "TERM_MATCH", "Field": "instanceType", "Value": itype},
+             {"Type": "TERM_MATCH", "Field": "regionCode", "Value": region}] + \
+            [{"Type": "TERM_MATCH", "Field": k, "Value": ("Windows" if windows and k == "operatingSystem" else v)} for k, v in _PRICE_FILTERS]
+        r = boto3.client("pricing", region_name="us-east-1").get_products(ServiceCode="AmazonEC2", Filters=f, MaxResults=5)
+        for p in r["PriceList"]:
+            term = next(iter(_json.loads(p)["terms"]["OnDemand"].values()))
+            usd = float(next(iter(term["priceDimensions"].values()))["pricePerUnit"]["USD"])
+            if usd:
+                break
+    except Exception:
+        pass
+    db.col("cost_cache").replace_one({"_id": key}, {"_id": key, "ts": time.time(), "usd": usd}, upsert=True)
+    return usd
+
+
+def instances(period="month", start=None, end=None, now=None):
+    """Every EC2 instance in every enabled region: Name tag, ID, type, state, and an ESTIMATED compute cost for
+    the period (on-demand price x hours it has been running in it). Only for instances that exist now and are
+    running; stopped/terminated ones and discounts (savings plans, spot, credits) aren't counted. Cached 1 hour."""
+    import boto3
+    from concurrent.futures import ThreadPoolExecutor
+    now = now or time.time()
+    a, b = _period(period, now, start, end, 13)
+    key = f"instances|{a}|{b}"
+    hit = db.col("cost_cache").find_one({"_id": key})
+    if hit and now - hit["ts"] < 3600:
+        return {**hit["data"], "fetched": hit["ts"]}
+    p0 = datetime(a.year, a.month, a.day, tzinfo=timezone.utc).timestamp()
+    p1 = min(now, datetime(b.year, b.month, b.day, tzinfo=timezone.utc).timestamp())
+
+    def scan(region):
+        out = []
+        try:
+            for page in boto3.client("ec2", region_name=region).get_paginator("describe_instances").paginate():
+                for res in page["Reservations"]:
+                    for i in res["Instances"]:
+                        tags = {t["Key"]: t["Value"] for t in i.get("Tags") or []}
+                        st = i["State"]["Name"]
+                        launch = i["LaunchTime"].timestamp()
+                        hours = max(0.0, (p1 - max(p0, launch)) / 3600) if st == "running" else 0.0
+                        win = "windows" in (i.get("PlatformDetails") or "").lower()
+                        spot = i.get("InstanceLifecycle") == "spot"
+                        hourly = _hourly(i["InstanceType"], region, win)
+                        out.append({"id": i["InstanceId"], "name": tags.get("Name") or "", "type": i["InstanceType"],
+                                    "state": st, "region": region, "az": i.get("Placement", {}).get("AvailabilityZone"),
+                                    "launched": launch, "hours": round(hours, 1), "hourly": hourly, "spot": spot,
+                                    "est": round(hours * hourly, 2) if hourly and not spot else None,
+                                    "month": round(hourly * 730, 2) if hourly and st == "running" and not spot else None,
+                                    "platform": i.get("PlatformDetails") or "Linux/UNIX"})
+        except Exception as e:
+            out.append({"error": f"{region}: {str(e)[:120]}"})
+        return out
+
+    try:
+        regions = [r["RegionName"] for r in boto3.client("ec2", region_name="us-east-1").describe_regions()["Regions"]]
+        with ThreadPoolExecutor(8) as ex:
+            found = [x for xs in ex.map(scan, regions) for x in xs]
+        rows = sorted((x for x in found if "id" in x), key=lambda x: -(x["est"] or 0))
+        data = {"ok": True, "rows": rows, "errors": [x["error"] for x in found if "error" in x],
+                "start": a.isoformat(), "end": b.isoformat(), "regions": len(regions),
+                "running": sum(1 for x in rows if x["state"] == "running"),
+                "est_total": round(sum(x["est"] or 0 for x in rows), 2),
+                "month_total": round(sum(x["month"] or 0 for x in rows), 2)}
+    except Exception as e:
+        data = {"ok": False, "rows": [], "error": str(e)[:300]}
     db.col("cost_cache").replace_one({"_id": key}, {"_id": key, "ts": now, "data": data}, upsert=True)
     return {**data, "fetched": now}
 

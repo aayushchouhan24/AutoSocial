@@ -920,7 +920,8 @@ async function loadCosts() {
       <div class="card"><h2>AI cost per day</h2><p class="muted sm">Last 14 days.</p>
         ${c.days.length ? `<div class="cbars">${c.days.map(d => `<div title="${d.day}: ${usd(d.usd)}"><i style="height:${Math.max(2, d.usd / mx * 100)}%"></i><span>${d.day.slice(8)}</span></div>`).join("")}</div>` : `<div class="muted sm">No data yet.</div>`}</div>
     </div>
-    <div class="card" id="awsbill"></div>`;
+    <div class="card" id="awsbill"></div>
+    <div class="card" id="instances"></div>`;
   $("#c-cur").onchange = e => { CUR = e.target.value; try { localStorage.setItem("cur", CUR); } catch { } loadCosts(); };
   loadBill();
 }
@@ -932,7 +933,7 @@ const BILL_PERIODS = [["month", "This month"], ["last_month", "Last month"], ["7
   ["12m", "Last 12 months"], ["year", "This year"], ["lifetime", "Lifetime"], ["pick", "Pick a month"], ["custom", "Custom dates"]];
 const billQS = () => BILL.period === "pick" ? `period=custom&start=${BILL.month}` :
   BILL.period === "custom" ? `period=custom&start=${BILL.from}&end=${BILL.to}` : `period=${BILL.period}`;
-const BILL_GROUPS = [["service", "Service"], ["region", "Region"], ["usage", "Usage type"], ["instance", "Instance type"], ["operation", "Operation"], ["type", "Charge type (incl. credits)"]];
+const BILL_GROUPS = [["service", "Service"], ["region", "Region"], ["usage", "Usage type"], ["instance", "Instance type"], ["operation", "Operation"], ["type", "Charge type (incl. credits)"], ["name", "Name tag (instances etc.)"]];
 async function loadBill(refresh = false) {
   const el = $("#awsbill"); if (!el) return;
   try { localStorage.setItem("bill", JSON.stringify({ ...BILL, data: undefined })); } catch { }
@@ -993,6 +994,46 @@ async function loadBill(refresh = false) {
   $("#b-min").onchange = e => { BILL.min = +e.target.value || 0; loadBill(); };
   $("#b-q").oninput = e => { BILL.q = e.target.value; clearTimeout(BILL.t); BILL.t = setTimeout(() => { loadBill(); const i = $("#b-q"); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }, 250); };
   $("#b-refresh").onclick = () => loadBill(true);
+  loadInstances();
+}
+
+// EC2 instances in every region, with an estimated cost for the bill's period (same period picker)
+let INST = { q: "", region: "", state: "", sort: "est", data: null, qs: "" };
+async function loadInstances(refresh = false) {
+  const el = $("#instances"); if (!el) return;
+  const qs = billQS().replace("period=", "period=");
+  if (!INST.data || refresh || INST.qs !== qs) {
+    el.innerHTML = `<h2>Instances</h2><div class="muted sm">Scanning every region...</div>`;
+    try { INST.data = await api(`/api/costs/instances?${qs}${refresh ? "&refresh=1" : ""}`); } catch (e) { INST.data = { ok: false, error: String(e.message || e), rows: [] }; }
+    INST.qs = qs;
+  }
+  const d = INST.data, q = INST.q.trim().toLowerCase();
+  const regions = [...new Set((d.rows || []).map(r => r.region))].sort();
+  const rows = (d.rows || []).filter(r => (!q || `${r.name} ${r.id} ${r.type}`.toLowerCase().includes(q)) && (!INST.region || r.region === INST.region) && (!INST.state || r.state === INST.state))
+    .sort((x, y) => INST.sort === "name" ? (x.name || "~").localeCompare(y.name || "~") : INST.sort === "region" ? x.region.localeCompare(y.region) : INST.sort === "launched" ? y.launched - x.launched : (y.est || 0) - (x.est || 0));
+  const st = s => `<span class="badge ${s === "running" ? "ok" : s === "stopped" ? "" : "warn"}">${esc(s)}</span>`;
+  el.innerHTML = `<div class="row" style="justify-content:space-between;align-items:baseline"><h2 style="margin:0">Instances (all regions)</h2>
+      <span class="muted xs">${d.ok ? `${d.regions} regions scanned · ${d.running} running · ${esc(d.start)} to ${esc(d.end)} · fetched ${ago(d.fetched)}` : ""}</span></div>
+    <p class="muted sm">Every EC2 instance with its Name and ID. Cost is an <b>estimate</b>: on-demand price x hours running in the period picked above. It doesn't count stopped or deleted instances, disks, data transfer, spot, savings plans or credits; the AWS bill above is the real total.</p>
+    <div class="bfilters">
+      <input class="input sm" id="i-q" placeholder="Name, ID or type" value="${esc(INST.q)}" style="flex:1;min-width:160px">
+      <label class="sm">Region <select class="input sm" id="i-region"><option value="">All</option>${regions.map(r => `<option ${r === INST.region ? "selected" : ""}>${esc(r)}</option>`).join("")}</select></label>
+      <label class="sm">State <select class="input sm" id="i-state">${[["", "All"], ["running", "Running"], ["stopped", "Stopped"]].map(([k, t]) => `<option value="${k}" ${k === INST.state ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+      <label class="sm">Sort <select class="input sm" id="i-sort">${[["est", "Cost"], ["name", "Name"], ["region", "Region"], ["launched", "Newest"]].map(([k, t]) => `<option value="${k}" ${k === INST.sort ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+      <button class="btn sm ghost" id="i-refresh">Refresh</button></div>
+    ${!d.ok ? `<div class="muted sm">Couldn't list instances: ${esc(d.error || "")}</div>` : `
+    <div class="bsum"><div><span class="muted xs">Estimated, this period (${rows.length} shown)</span><b>${usd(rows.reduce((t, r) => t + (r.est || 0), 0))}</b></div>
+      <div><span class="muted xs">Running now, per month</span><b>${usd(rows.reduce((t, r) => t + (r.month || 0), 0))}</b></div></div>
+    ${rows.length ? `<table class="ctable"><tr><th>Name / ID</th><th>Type</th><th>Region</th><th>State</th><th>Hours</th><th>Per hour</th><th>Est. cost</th></tr>
+      ${rows.map(r => `<tr><td><b>${esc(r.name || "(no name)")}</b><div class="muted xs">${esc(r.id)} · ${esc(r.platform)}${r.spot ? " · spot" : ""}</div></td><td>${esc(r.type)}</td><td>${esc(r.az || r.region)}</td><td>${st(r.state)}</td>
+        <td class="muted">${r.hours}</td><td class="muted">${r.hourly ? usd(r.hourly, 4) : "–"}</td><td>${r.est != null ? usd(r.est) : "–"}</td></tr>`).join("")}</table>`
+      : `<div class="empty"><b>No instances match</b>Clear the filters.</div>`}
+    ${(d.errors || []).length ? `<div class="muted xs" style="margin-top:8px">Some regions couldn't be read: ${esc(d.errors.join("; ").slice(0, 300))}</div>` : ""}`}`;
+  $("#i-q").oninput = e => { INST.q = e.target.value; clearTimeout(INST.t); INST.t = setTimeout(() => { loadInstances(); const i = $("#i-q"); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }, 250); };
+  $("#i-region").onchange = e => { INST.region = e.target.value; loadInstances(); };
+  $("#i-state").onchange = e => { INST.state = e.target.value; loadInstances(); };
+  $("#i-sort").onchange = e => { INST.sort = e.target.value; loadInstances(); };
+  $("#i-refresh").onclick = () => loadInstances(true);
 }
 
 async function loadLogs() { $("#logs").innerHTML = (await api("/api/logs")).map(logLine).join(""); }
