@@ -172,6 +172,10 @@ def work_forever(slots=None):
         try:
             for path, k in j["files"]:
                 _get(k, Path(path))
+            for o in j["outputs"]:                     # the function expects its folders to exist, as on the main server
+                Path(o).parent.mkdir(parents=True, exist_ok=True)
+            for a in _paths(dec(j["args"])):
+                (a if not a.suffix else a.parent).mkdir(parents=True, exist_ok=True)
             mod, fn = FUNCS[j["kind"]].split(":")
             f = getattr(importlib.import_module(mod), fn)
             kw = dec(j["kwargs"]) or {}
