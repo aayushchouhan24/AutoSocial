@@ -905,7 +905,8 @@ async function loadCosts() {
     </div>
     <div class="card"><h2>AWS bill (real)</h2><p class="muted sm">Month to date from AWS Cost Explorer for the whole AWS account, so it includes your other projects. About a day behind; refreshed every 6 hours.</p>
       ${c.aws.ok ? `<table class="ctable"><tr><th>Service</th><th>Month to date</th></tr>${c.aws.services.map(s => `<tr><td>${esc(s.service)}</td><td>${usd(s.usd)}</td></tr>`).join("")}
-        <tr><td><b>Total</b></td><td><b>${usd(c.aws.total)}</b></td></tr></table>`
+        <tr><td><b>Total before credits</b></td><td><b>${usd(c.aws.total)}</b></td></tr>
+        ${c.aws.credits ? `<tr><td>AWS credits applied</td><td>${usd(c.aws.credits)}</td></tr><tr><td><b>You pay</b></td><td><b>${usd(c.aws.paid)}</b></td></tr>` : ""}</table>`
       : `<div class="muted sm">Couldn't read the AWS bill: ${esc(c.aws.error || "")}</div>`}</div>`;
 }
 

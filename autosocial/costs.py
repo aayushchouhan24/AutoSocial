@@ -94,13 +94,20 @@ def _aws_bill(now):
         import boto3
         start = datetime.fromtimestamp(_month_start(now), timezone.utc).strftime("%Y-%m-%d")
         end = datetime.fromtimestamp(now + 86400, timezone.utc).strftime("%Y-%m-%d")
-        r = boto3.client("ce", region_name="us-east-1").get_cost_and_usage(
-            TimePeriod={"Start": start, "End": end}, Granularity="MONTHLY", Metrics=["UnblendedCost"],
-            GroupBy=[{"Type": "DIMENSION", "Key": "SERVICE"}])
+        ce = boto3.client("ce", region_name="us-east-1")
+        period = {"Start": start, "End": end}
+        # charges before credits, per service (credits would net most lines to 0)
+        r = ce.get_cost_and_usage(TimePeriod=period, Granularity="MONTHLY", Metrics=["UnblendedCost"],
+                                  GroupBy=[{"Type": "DIMENSION", "Key": "SERVICE"}],
+                                  Filter={"Not": {"Dimensions": {"Key": "RECORD_TYPE", "Values": ["Credit", "Refund"]}}})
         rows = sorted(((g["Keys"][0], float(g["Metrics"]["UnblendedCost"]["Amount"]))
                        for t in r["ResultsByTime"] for g in t["Groups"]), key=lambda x: -x[1])
+        c = ce.get_cost_and_usage(TimePeriod=period, Granularity="MONTHLY", Metrics=["UnblendedCost"],
+                                  Filter={"Dimensions": {"Key": "RECORD_TYPE", "Values": ["Credit", "Refund"]}})
+        credits = sum(float(t["Total"]["UnblendedCost"]["Amount"]) for t in c["ResultsByTime"])
+        gross = sum(u for _, u in rows)
         data = {"services": [{"service": s, "usd": round(u, 2)} for s, u in rows if u >= 0.005],
-                "total": round(sum(u for _, u in rows), 2), "ok": True}
+                "total": round(gross, 2), "credits": round(credits, 2), "paid": round(gross + credits, 2), "ok": True}
     except Exception as e:
         data = {"services": [], "total": None, "ok": False, "error": str(e)[:300]}
     db.col("cost_cache").replace_one({"_id": "aws_bill"}, {"_id": "aws_bill", "ts": now, "data": data}, upsert=True)
