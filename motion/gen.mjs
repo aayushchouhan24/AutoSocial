@@ -3,7 +3,8 @@
 //            "concurrency": 4, "scenes": [{"id": "S0", "seconds": 5.2, "out": "/abs/S0.mp4"}]}
 // Each scene is <dir>/<id>.tsx exporting `default` (a React component). A scene with a syntax error, or one
 // that breaks the bundle or the render, is reported in "failed" with the error, and the others still render.
-// Prints {"done": [ids], "failed": [{"id", "error"}]}.
+// While rendering, prints progress lines {"progress": id, "n": k, "of": total, "frames": done, "total": frames}.
+// Prints {"done": [ids], "failed": [{"id", "error"}]} at the end.
 import { bundle } from "@remotion/bundler";
 import { renderMedia, selectComposition } from "@remotion/renderer";
 import { transform } from "esbuild";
@@ -53,10 +54,18 @@ if (ok.length) {
 }
 
 // 3) render each scene (muted H.264; audio is added later by the editor)
-for (const s of serveUrl ? ok : []) {
+const todo = serveUrl ? ok : [];
+for (const [n, s] of todo.entries()) {
   try {
     const composition = await selectComposition({ serveUrl, id: s.id, inputProps: {} });
+    let last = -1;
     await renderMedia({
+      onProgress: ({ renderedFrames }) => {
+        if (renderedFrames - last >= 15 || renderedFrames === composition.durationInFrames) {
+          last = renderedFrames;
+          console.log(JSON.stringify({ progress: s.id, n: n + 1, of: todo.length, frames: renderedFrames, total: composition.durationInFrames }));
+        }
+      },
       composition, serveUrl, inputProps: {}, outputLocation: s.out, codec: "h264", crf: 18, muted: true,
       imageFormat: "jpeg", jpegQuality: 92, pixelFormat: "yuv420p", concurrency: job.concurrency ?? 4,
       timeoutInMilliseconds: 120000, chromiumOptions: { gl: process.env.MOTION_GL || "swangle" },

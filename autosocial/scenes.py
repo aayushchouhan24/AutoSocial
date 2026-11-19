@@ -7,6 +7,7 @@ import json
 import re
 import shutil
 import subprocess
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -135,17 +136,45 @@ def write_scene(shot, look, ctx, size, cfg, error=None, prev=None):
     return code
 
 
-def _node_render(job_dir: Path, public: Path, size, scenes, work: Path):
+def _node_render(job_dir: Path, public: Path, size, scenes, work: Path, progress=lambda m: None, stall=480):
     job = work / "gen_job.json"
     job.write_text(json.dumps({"dir": str(job_dir.relative_to(MOTION_DIR)), "public": str(public), "width": size[0],
                                "height": size[1], "fps": 30, "concurrency": 4,
                                "scenes": [{"id": s["id"], "seconds": s["seconds"], "out": str(s["out"])} for s in scenes]}))
-    r = subprocess.run(["node", str(MOTION_DIR / "gen.mjs"), str(job)], cwd=str(MOTION_DIR), capture_output=True,
-                       text=True, timeout=7200)
-    out = [l for l in r.stdout.splitlines() if l.startswith("{")]
-    if not out:
-        raise RuntimeError(f"scene renderer crashed: {(r.stderr or r.stdout)[-600:]}")
-    return json.loads(out[-1])
+    # stream progress; a render that makes no progress for `stall` seconds is stopped (its scenes then count as
+    # failed and become title cards), so a hung or hopeless scene can never block the edit forever
+    import threading
+    p = subprocess.Popen(["node", str(MOTION_DIR / "gen.mjs"), str(job)], cwd=str(MOTION_DIR), stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, text=True, bufsize=1)
+    err = []
+    threading.Thread(target=lambda: err.extend(p.stderr), daemon=True).start()
+    seen, last, final = [time.time()], [], None
+    watchdog = threading.Thread(target=_watch, args=(p, seen, stall), daemon=True)
+    watchdog.start()
+    for line in p.stdout:
+        seen[0] = time.time()
+        if not line.startswith("{"):
+            continue
+        j = json.loads(line)
+        if "progress" in j:
+            progress(f"Rendering scene {j['n']}/{j['of']} · {j['frames'] * 100 // max(1, j['total'])}%")
+        else:
+            final = j
+    p.wait()
+    if final is None:
+        done = [s["id"] for s in scenes if Path(s["out"]).exists()]
+        why = "stopped: no progress for a long time (server busy or scene too heavy)" if seen[0] < 0 else               f"scene renderer crashed: {''.join(err)[-600:]}"
+        return {"done": done, "failed": [{"id": s["id"], "error": why} for s in scenes if s["id"] not in done]}
+    return final
+
+
+def _watch(p, seen, stall):
+    while p.poll() is None:
+        time.sleep(10)
+        if time.time() - seen[0] > stall:
+            seen[0] = -1                     # marks "killed for stalling"
+            p.kill()
+            return
 
 
 def render(shots, look, ctx, size, work: Path, cfg, progress=lambda m: None):
@@ -186,12 +215,15 @@ def render(shots, look, ctx, size, work: Path, cfg, progress=lambda m: None):
                     codes[i] = _card_code(shots[i])
                 (job_dir / f"S{i}.tsx").write_text(codes[i], encoding="utf8")
             progress(["Rendering the scenes", "Fixing scenes that failed", "Rendering title cards"][rnd])
-            res = _node_render(job_dir, public, size, [shots[i] for i in todo], work)
+            res = _node_render(job_dir, public, size, [shots[i] for i in todo], work, progress)
             errs = {f["id"]: f["error"] for f in res.get("failed", [])}
             if errs:
                 log(f"editor: {len(errs)} scene(s) failed (round {rnd + 1}): {next(iter(errs.values()))[:200]}", "warn")
+            for k, e in errs.items():
+                if e.startswith("stopped:"):              # too slow, not broken: a title card, no repair round
+                    fallback[int(k[1:])] = True
             if rnd == 0 and errs:
-                bad = [int(k[1:]) for k in errs]
+                bad = [int(k[1:]) for k, e in errs.items() if not e.startswith("stopped:")]
                 with ThreadPoolExecutor(4) as ex:
                     fixed = [f.result() for f in [ex.submit(contextvars.copy_context().run, write, i, errs[f"S{i}"], codes[i]) for i in bad]]
                 for i, c in zip(bad, fixed):
