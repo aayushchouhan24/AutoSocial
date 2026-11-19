@@ -75,18 +75,74 @@ def _run(path, language=None):
             "text": " ".join(s["text"] for s in segments)}
 
 
+def audio_clock(path):
+    """Knots [(decoded_s, clip_s)] that map a time in the decoded audio (what Whisper hears: samples back to
+    back) to the clip's own clock (stream timestamps, which the video, ffmpeg -ss and the render use).
+    The 4 s buffer segments leave a 20-35 ms hole in the audio timestamps at every seam. Plain decoding drops
+    the holes, so without this mapping word times fall behind ~0.7% (about 1 s, 3 minutes into a clip) and
+    captions show up early."""
+    import json
+    from fractions import Fraction
+    from .config import FFPROBE
+    from .media import run
+    # decoded frames, not packets: in MP4 a packet's duration is stretched over the hole after it, so only the
+    # real sample count per frame shows where the holes are
+    j = json.loads(run([FFPROBE, "-v", "error", "-select_streams", "a:0", "-show_entries",
+                        "stream=time_base,sample_rate:format=start_time:frame=pts,nb_samples", "-of", "json",
+                        str(path)]))
+    if not j.get("streams"):
+        return []
+    tb = Fraction(j["streams"][0]["time_base"])
+    sr = int(j["streams"][0]["sample_rate"])
+    zero = Fraction(j.get("format", {}).get("start_time") or "0")      # ffmpeg -ss counts from here
+    knots, pos, end = [], Fraction(0), None
+    for fr in j.get("frames", []):
+        pts, n = fr.get("pts"), fr.get("nb_samples")
+        if pts is None or not n:
+            continue
+        t, d = pts * tb, Fraction(int(n), sr)
+        if end is None or abs(t - end) > Fraction(1, 500):               # timestamp jump > 2 ms
+            knots.append((float(pos), float(t - zero)))
+        pos += d
+        end = t + d
+    return knots
+
+
+def to_clip_clock(tx, path):
+    """Move a transcript's word/segment times from decoded-audio time onto the clip's clock (idempotent)."""
+    import bisect
+    if not tx or tx.get("clock") == "clip":
+        return tx
+    knots = audio_clock(path)
+    if knots:
+        xs = [k[0] for k in knots]
+
+        def f(t):
+            i = max(0, bisect.bisect_right(xs, t) - 1)
+            return round(max(0.0, knots[i][1] + float(t) - knots[i][0]), 2)
+
+        for w in tx.get("words", []):
+            w["s"], w["e"] = f(w["s"]), f(w["e"])
+        for s in tx.get("segments", []):
+            s["s"], s["e"] = f(s["s"]), f(s["e"])
+    tx["clock"] = "clip"
+    return tx
+
+
 def transcribe(path, cfg, language=None):
     with _lock:
         if _model is None:
             _load(cfg)
         try:
-            return _run(path, language)
+            tx = _run(path, language)
         except RuntimeError as e:       # e.g. missing cuBLAS DLL only shows up at first inference
             if _device == "cuda":
                 log(f"whisper GPU inference failed ({e}); switching to CPU", "warn")
                 _load(cfg, force_cpu=True)
-                return _run(path, language)
-            raise
+                tx = _run(path, language)
+            else:
+                raise
+    return to_clip_clock(tx, path)
 
 
 # ---------------------------------------------------------------- Hinglish

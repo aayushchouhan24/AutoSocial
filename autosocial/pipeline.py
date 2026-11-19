@@ -13,7 +13,7 @@ from .critic import critic, editor, weighted_score
 from .judge import fallback_verdict, judge
 from .media import audio_holes, dead_air, detect_facecam, extract, frame, probe, timeline, timeline_text
 from .render import render
-from .transcribe import DEVANAGARI, hinglish, speech_language, transcribe
+from .transcribe import DEVANAGARI, hinglish, speech_language, to_clip_clock, transcribe
 
 ACTIVE = ("detected", "extracting", "transcribing", "judging", "rendering", "critiquing", "editing")
 
@@ -122,7 +122,7 @@ class Pipeline:
                                              f"Streamer: {m['channel'].removeprefix('yt-')}. Game: {m.get('game') or 'GTA 6'}.")
             db.update_moment(mid, transcript=tx)
             m = db.moment(mid)
-        tx = m["transcript"]
+        tx = await self._clip_clock(mid, m, raw)
         langs = cfg.get("auto_languages") or []
         if langs and tx.get("language") and tx["language"] not in langs and len(tx.get("words", [])) > 15:
             # audience is English/Hindi only: never edit or post other-language streams
@@ -175,7 +175,7 @@ class Pipeline:
         layout, facecam = await self._layout_for(m["channel"], raw)
         if (m.get("edits") or {}).get("layout"):
             layout = m["edits"]["layout"]
-        tx = m.get("transcript") or {}
+        tx = await self._clip_clock(mid, m, raw) or {}
         words = tx.get("words", [])
         use_critic = bool(cfg["critic_enabled"]) and plan.get("ai", True)
         rounds = int(per_source(cfg, "critic_rounds", m["channel"])) if (use_critic and auto_edit) else 0
@@ -254,6 +254,15 @@ class Pipeline:
                                    f"{bar})" + (f" - {rep['summary'][:200]}" if rep else ""))
         self.set_status(mid, status, **fields)
         log(f"#{mid} done ({p.get('_layout')}) virality {rep['virality_score'] if rep else '-'} -> {status}")
+
+    async def _clip_clock(self, mid, m, raw):
+        """Transcripts made before the clock fix are in decoded-audio time (captions drift early by up to
+        ~1 s); move them onto the clip's clock once and save."""
+        tx = m.get("transcript")
+        if tx and tx.get("clock") != "clip" and raw.exists():
+            tx = await asyncio.to_thread(to_clip_clock, tx, raw)
+            db.update_moment(mid, transcript=tx)
+        return tx
 
     @staticmethod
     def _short_frames(path, plan):

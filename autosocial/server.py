@@ -11,12 +11,14 @@ from pydantic import BaseModel
 
 from . import auth, db, events, publisher
 from .config import DATA, DEFAULT_SETTINGS
+from .director import Director, panel as director_panel
 from .manager import Manager
 from .pipeline import media_url, public
 
 STATIC = Path(__file__).parent / "static"
 manager = Manager()
 scheduler = publisher.Scheduler()
+director = Director(manager)
 app = FastAPI(title="AutoSocial")
 app.mount("/media", StaticFiles(directory=DATA), name="media")
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
@@ -426,6 +428,71 @@ async def rescore():
 @app.get("/api/logs")
 def logs(limit: int = 200):
     return db.logs(limit)
+
+
+# ---------------------------------------------------------------- Director (long videos)
+class LinkIn(BaseModel):
+    url: str
+
+
+@app.get("/api/director")
+def director_state():
+    return director_panel(director)
+
+
+@app.post("/api/director/link")
+def director_link(l: LinkIn):
+    try:
+        return director.add_manual(l.url)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/director/collect")
+async def director_collect():
+    async def go():
+        for fn in (director.collect_live, director.collect_twitch):
+            await fn()
+        await asyncio.to_thread(director.collect_youtube)
+        director.poke()
+    asyncio.create_task(go())
+    return {"ok": True}
+
+
+@app.post("/api/director/plan")
+async def director_plan(replace: bool = False):
+    from datetime import datetime, timezone
+    day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    n = await director.plan_day(day, replace=replace)
+    if not n:
+        raise HTTPException(400, f"Nothing planned: needs 8+ ready library moments (now {len(director.library())}) "
+                                 f"and a YouTube account without a video today.")
+    return {"planned": n}
+
+
+@app.post("/api/director/videos/{vid}/{action}")
+async def director_video(vid: int, action: str):
+    v = db.find_one("dvideos", {"id": vid})
+    if not v:
+        raise HTTPException(404, "no such video")
+    if action == "post":
+        if v["status"] != "ready":
+            raise HTTPException(400, "the video isn't ready yet")
+        asyncio.create_task(director.post_due(vid, force=True))
+    elif action == "make":                   # make it anyway (below the critic's bar) or retry a failed render
+        if v["status"] not in ("rejected", "failed", "ready"):
+            raise HTTPException(400, f"can't remake while {v['status']}")
+        db.update("dsegments", {"id": {"$in": [i["segment_id"] for i in v["plan"]["items"]]}}, used_by=vid)
+        db.update("dvideos", {"id": vid}, status="planned", error=None, retry_at=0)
+        director.poke()
+    elif action == "delete":
+        if v["status"] in ("posting", "voicing", "rendering"):
+            raise HTTPException(400, f"busy ({v['status']}), try again in a minute")
+        director._drop_video(vid)
+    else:
+        raise HTTPException(400, "unknown action")
+    events.publish("director", None)
+    return {"ok": True}
 
 
 @app.websocket("/ws")

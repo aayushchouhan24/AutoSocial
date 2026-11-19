@@ -49,6 +49,7 @@ const TITLES = {
   review: ["View", "Every finished clip waiting to post. Post any of them to the account you pick."],
   moments: ["Clips", "Every detected moment and where it is in the pipeline"],
   schedule: ["Schedule", "Upcoming and past posts across your accounts"],
+  director: ["Director", "One long GTA 6 video per YouTube channel per day, planned, voiced and edited from the best stream and gameplay moments"],
   accounts: ["Accounts", "Where approved clips get posted"],
   channels: ["Channels", "Twitch channels to watch"],
   settings: ["Settings", "Detection, AI agents, editing and posting"],
@@ -62,7 +63,7 @@ function go(page) {
   $("#title").textContent = TITLES[page][0]; $("#subtitle").textContent = TITLES[page][1];
   $("#sidebar").classList.remove("open");
   try { history.replaceState(null, "", "#" + page); } catch { }
-  ({ review: loadReview, moments: loadMoments, schedule: loadSchedule, accounts: loadAccounts,
+  ({ review: loadReview, moments: loadMoments, schedule: loadSchedule, director: loadDirector, accounts: loadAccounts,
      channels: loadChannels, settings: loadSettings, logs: loadLogs, users: loadUsers, live: renderLive }[page] || (() => { }))();
 }
 $$("#nav a").forEach(a => a.onclick = () => go(a.dataset.page));
@@ -328,6 +329,104 @@ async function loadSchedule() {
   $$("[data-cancel]").forEach(b => b.onclick = async () => { await api(`/api/posts/${b.dataset.cancel}/cancel`, { method: "POST" }); loadSchedule(); });
 }
 
+// ---------------------------------------------------------------- director (long videos)
+const DSTATUS = {
+  planned: ["Planned", "secondary"], voicing: ["Voiceover", "secondary"], rendering: ["Rendering", "secondary"],
+  ready: ["Ready", "info"], posting: ["Posting", "secondary"], posted: ["Posted", "ok"], failed: ["Failed", "bad"],
+  rejected: ["Below the bar", "warn"], new: ["Queued", "secondary"], analyzing: ["Analysing", "secondary"],
+  cutting: ["Cutting", "secondary"], scanning: ["Scanning", "secondary"], done: ["Scanned", "ok"], used: ["Used", "ok"],
+  skipped: ["Skipped", ""], expired: ["Expired", ""],
+};
+const dbadge = s => { const [l, c] = DSTATUS[s] || [s, ""]; return `<span class="badge ${c}">${esc(l)}</span>`; };
+const fmtDur = s => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`;
+const SRC = { live: "Our live clip", twitch_clip: "Twitch clip", youtube: "YouTube", twitch_vod: "Twitch VOD", manual: "Your link" };
+let DLIB = "ready", DTIMER = null;
+
+function dvideoCard(v) {
+  const p = v.plan || {}, r = v.review;
+  const items = (p.items || []).map((it, i) => `<li><b>${esc(it.chapter)}</b> <span class="muted xs">#${it.segment_id} · ${fmtDur(it.out_t - it.in_t)}${it.mode === "voiceover" ? " · voiceover" : ""}</span><div class="muted sm">${esc(it.narration)}</div></li>`).join("");
+  const bars = r ? Object.entries(r.scores || {}).map(([k, x]) => `<div class="vb"><span>${k.replace("_", " ")}</span><i><b class="${x < 50 ? "low" : x < 70 ? "mid" : ""}" style="width:${x}%"></b></i><em>${x}</em></div>`).join("") : "";
+  const when = v.status === "posted" ? `posted ${ago(v.posted_at)}` : v.post_at ? `posts ${dayLabel(v.post_at) === "Today" ? "today" : dayLabel(v.post_at)} ${hm(v.post_at)}` : "";
+  return `<div class="card dvid">
+    ${v.video_url ? `<video src="${v.video_url}" controls preload="metadata" poster="${v.thumb_url || ""}"></video>`
+      : v.thumb_url ? `<img src="${v.thumb_url}" alt="">` : `<div class="dvid-ph">${dbadge(v.status)}</div>`}
+    <div class="vbody">
+      <div class="row" style="gap:6px;justify-content:space-between"><span class="row" style="gap:6px">${dbadge(v.status)}${v.score ? `<span class="badge ${v.score >= 75 ? "ok" : v.score >= 60 ? "info" : "warn"}">critic ${v.score}</span>` : ""}</span>
+        <span class="muted xs">${esc(v.account_name)} · ${esc(when)}${v.duration ? " · " + fmtDur(v.duration) : ""}</span></div>
+      <div class="vtitle" style="font-size:14px">${esc(p.title || "Untitled")}</div>
+      <div class="muted sm">${p.format ? `<span class="badge">${esc(p.format.replace("_", " "))}</span> ` : ""}${esc(p.angle || "")}</div>
+      ${v.error ? `<div class="sm" style="color:var(--destructive)">${esc(v.error.slice(0, 220))}</div>` : ""}
+      <div class="row" style="gap:6px">
+        ${v.status === "ready" ? `<button class="btn sm" data-dv="post" data-id="${v.id}">Post now</button>` : ""}
+        ${["rejected", "failed"].includes(v.status) ? `<button class="btn sm outline" data-dv="make" data-id="${v.id}">${v.status === "rejected" ? "Make anyway" : "Retry"}</button>` : ""}
+        ${v.url ? `<a class="btn sm outline" target="_blank" rel="noopener" href="${esc(v.url)}">Watch on YouTube</a>` : ""}
+        <button class="btn sm ghost" data-dd="${v.id}">Plan</button>
+        ${!["posted", "posting", "voicing", "rendering"].includes(v.status) ? `<button class="btn sm ghost" data-dv="delete" data-id="${v.id}">Delete</button>` : ""}</div>
+      <div id="dd-${v.id}" hidden>
+        <div class="muted sm" style="margin:6px 0"><b>Thumbnail:</b> ${esc(p.thumb_text || "")}</div>
+        <div class="muted sm"><b>Cold open:</b> ${esc(p.hook || "")}</div>
+        <ol class="dplan">${items}</ol>
+        <div class="muted sm"><b>Outro:</b> ${esc(p.outro || "")}</div>
+        ${r ? `<div class="vpanel" style="margin-top:10px"><div class="vbars">${bars}</div>${(r.issues || []).length ? `<ul class="issues">${r.issues.map(i => `<li>${esc(i)}</li>`).join("")}</ul>` : ""}</div>` : ""}
+      </div>
+    </div></div>`;
+}
+
+function dsegCard(s) {
+  return `<div class="dseg">
+    ${s.thumb_url ? `<img src="${s.thumb_url}" alt="" loading="lazy">` : `<div class="dseg-ph"></div>`}
+    <div class="dseg-b">
+      <div class="row" style="gap:6px">${s.score ? `<span class="badge ${s.score >= 75 ? "ok" : s.score >= 60 ? "info" : "warn"}">${s.score}</span>` : ""}${dbadge(s.used_by && s.status === "ready" ? "used" : s.status)}${s.short_moment_id ? `<span class="badge">short #${s.short_moment_id}</span>` : ""}</div>
+      <div class="sm" style="font-weight:500">${esc(s.channel || "")} <span class="muted xs">· ${esc(SRC[s.source] || s.source)}${s.views ? " · " + Number(s.views).toLocaleString() + " views" : ""}</span></div>
+      <div class="muted xs dsum">${esc(s.summary || s.title || s.error || "")}</div>
+      ${(s.topics || []).length ? `<div class="xs muted">${s.topics.map(t => "#" + esc(t)).join(" ")}</div>` : ""}
+      ${s.url ? `<a class="xs" href="${esc(s.url)}" target="_blank" rel="noopener">source</a>` : ""}
+    </div></div>`;
+}
+
+async function loadDirector() {
+  const d = await api("/api/director");
+  const st = d.stats || {};
+  const today = d.videos.filter(v => v.day === new Date().toISOString().slice(0, 10));
+  const older = d.videos.filter(v => !today.includes(v));
+  const lib = DLIB === "ready" ? d.segments.filter(s => s.status === "ready" && !s.used_by)
+    : DLIB === "queue" ? d.segments.filter(s => s.status !== "ready" && s.status !== "used") : DLIB === "used" ? d.segments.filter(s => s.used_by || s.status === "used") : d.rejected;
+  const links = d.links.slice(0, 12).map(l => `<div class="post" style="grid-template-columns:minmax(0,1fr) auto auto">
+      <div style="min-width:0"><div class="t">${esc(l.title || l.url)}</div><div class="muted xs">${esc(l.channel || "")} · ${esc(l.origin)}${l.duration ? " · " + fmtDur(l.duration) : ""}${l.found ? " · " + l.found + " moments" : ""}${l.error ? ` · <span style="color:var(--destructive)">${esc(l.error.slice(0, 120))}</span>` : ""}</div></div>
+      ${dbadge(l.status)}<a class="btn sm ghost" href="${esc(l.url)}" target="_blank" rel="noopener">Open</a></div>`).join("");
+  $("#director").innerHTML = `
+    <div class="stats" style="grid-template-columns:repeat(4,minmax(0,1fr))">
+      <div class="stat"><div class="k">Director</div><div class="v" style="font-size:18px">${d.on ? "On" : "Off"}</div><div class="muted xs">${esc(d.busy || "Idle")}</div></div>
+      <div class="stat"><div class="k">Moments ready to use</div><div class="v">${d.library_ready}</div><div class="muted xs">8+ needed to plan</div></div>
+      <div class="stat"><div class="k">Waiting for analysis</div><div class="v">${(st.new || 0) + (st.analyzing || 0) + (st.cutting || 0)}</div><div class="muted xs">${st.rejected || 0} dropped in 4 days</div></div>
+      <div class="stat"><div class="k">Next long videos</div><div class="v" style="font-size:18px">${hm(d.next_post)}</div><div class="muted xs">your time, one per YouTube channel</div></div>
+    </div>
+    <div class="card"><div class="row" style="justify-content:space-between">
+      <form id="dlink" class="row" style="flex:1;min-width:260px"><input class="input" name="url" placeholder="Paste a Twitch clip/VOD or YouTube stream/gameplay link" style="flex:1;min-width:200px"><button class="btn">Add</button></form>
+      <div class="row"><button class="btn outline" id="dcollect">Find footage now</button><button class="btn outline" id="dplan">Plan today now</button></div></div>
+      <div class="muted xs" style="margin-top:8px">Footage comes from your good live clips, the most-viewed Twitch GTA 6 clips, your YouTube creators' past streams and long gameplay found on YouTube. News and review videos are used only to see what's trending, never as footage.</div></div>
+    <h2 style="margin:20px 0 10px">Today</h2>
+    ${today.length ? `<div class="dvid-grid">${today.map(dvideoCard).join("")}</div>` : `<div class="empty"><b>No long videos planned yet today</b>They're planned automatically 5 hours before posting time once 8+ moments are ready (now ${d.library_ready}).</div>`}
+    ${older.length ? `<h2 style="margin:24px 0 10px">Earlier</h2><div class="dvid-grid">${older.map(dvideoCard).join("")}</div>` : ""}
+    <div class="toolbar" style="margin-top:24px"><h2 style="margin:0">Footage library</h2><div class="seg" id="dlib">
+      <button data-l="ready" class="${DLIB === "ready" ? "on" : ""}">Ready</button><button data-l="queue" class="${DLIB === "queue" ? "on" : ""}">In progress</button>
+      <button data-l="used" class="${DLIB === "used" ? "on" : ""}">In videos</button><button data-l="dropped" class="${DLIB === "dropped" ? "on" : ""}">Dropped</button></div></div>
+    ${lib.length ? `<div class="dseg-grid">${lib.map(dsegCard).join("")}</div>` : `<div class="empty"><b>Nothing here</b>New footage shows up as it's found and analysed.</div>`}
+    ${links ? `<h2 style="margin:24px 0 10px">Long streams and videos to scan</h2><div class="card flush">${links}</div>` : ""}`;
+  $("#dlink").onsubmit = async e => { e.preventDefault(); const url = e.target.url.value.trim(); if (!url) return; await api("/api/director/link", { method: "POST", body: { url } }); toast("Added. It's scanned and analysed in the background."); loadDirector(); };
+  $("#dcollect").onclick = async () => { await api("/api/director/collect", { method: "POST" }); toast("Looking for new footage."); };
+  $("#dplan").onclick = async () => { const b = $("#dplan"); b.disabled = true; b.textContent = "Planning..."; try { const r = await api("/api/director/plan", { method: "POST" }); toast(`Planned ${r.planned} video(s).`); } finally { loadDirector(); } };
+  $$("#dlib button").forEach(b => b.onclick = () => { DLIB = b.dataset.l; loadDirector(); });
+  $$("[data-dd]").forEach(b => b.onclick = () => { const x = $("#dd-" + b.dataset.dd); x.hidden = !x.hidden; });
+  $$("[data-dv]").forEach(b => b.onclick = async () => {
+    const a = b.dataset.dv;
+    if (a === "delete" && !confirm("Delete this long video and free its moments for other videos?")) return;
+    if (a === "post" && !confirm("Upload this video to YouTube now?")) return;
+    b.disabled = true; await api(`/api/director/videos/${b.dataset.id}/${a}`, { method: "POST" });
+    toast({ post: "Uploading.", make: "Queued.", delete: "Deleted." }[a]); loadDirector();
+  });
+}
+
 // ---------------------------------------------------------------- accounts
 async function loadAccounts() {
   const { accounts, youtube_client } = await api("/api/accounts");
@@ -497,6 +596,13 @@ const SMETA = [
     ["max_clip_age_hours", "Max clip age (hours)", "Older clips are never auto-posted"],
     ["all_channels_min_score", "Post to all channels at score", "Clips this good go to every channel; others go to one"],
     ["auto_approve_min_confidence", "Min judge confidence", "Only used if the critic didn't run"]]],
+  ["Director (long videos)", "One long video per YouTube channel per day from the best stream and gameplay moments, with an English AI voiceover. Strong moments also become Shorts.", [
+    ["dir_enabled", "Director on", ""], ["dir_post_time", "Posting time (UTC)", "14:30 UTC = 20:00 IST. Planned 5 hours before."],
+    ["dir_video_minutes", "Video length (minutes)", ""], ["dir_min_video_score", "Critic bar for long videos", "Plans the critic scores below this are not made (Make anyway on the Director page)"],
+    ["dir_min_segment_score", "Min moment score", "Footage scoring below this is dropped"], ["dir_twitch_min_views", "Min Twitch clip views", "Your watched channels: any"],
+    ["dir_youtube_scans_per_day", "Past streams watched per day", "Twitch VODs, YouTube streams and gameplay: transcribed, summarised and mined for footage"],
+    ["dir_voice", "Narrator voice", "AWS Polly voice (Matthew, Stephen, Ruth, Danielle...)"],
+    ["dir_make_shorts", "Also make Shorts", ""], ["dir_short_min_score", "Short at moment score", ""]]],
 ];
 async function loadSettings() {
   const { values } = await api("/api/settings"); SETTINGS = values;
@@ -547,6 +653,7 @@ function connect() {
       if (PAGE === "moments") loadMoments();
       clearTimeout(window._st); window._st = setTimeout(refreshState, 800);
     } else if (type === "posts") { if (PAGE === "schedule") loadSchedule(); }
+    else if (type === "director") { if (PAGE === "director") { clearTimeout(DTIMER); DTIMER = setTimeout(loadDirector, 1500); } }
     else if (type === "log") { if (PAGE === "logs") $("#logs").insertAdjacentHTML("afterbegin", logLine({ ...data, ts: Date.now() / 1000 })); }
   };
   ws.onclose = () => setTimeout(connect, 2000);

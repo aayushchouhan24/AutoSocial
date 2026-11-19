@@ -12,14 +12,14 @@ for _s in (sys.stdout, sys.stderr):
 
 from autosocial import events
 from autosocial.config import HOST, PORT
-from autosocial.server import app, manager, scheduler
+from autosocial.server import app, director, manager, scheduler
 
 
 async def main():
     events.bind_loop(asyncio.get_running_loop())
     server = uvicorn.Server(uvicorn.Config(app, host=HOST, port=PORT, log_level="warning"))
     events.log(f"panel: http://{HOST}:{PORT}")
-    await asyncio.gather(server.serve(), manager.start(), scheduler.run())
+    await asyncio.gather(server.serve(), manager.start(), scheduler.run(), director.run())
 
 
 if __name__ == "__main__":

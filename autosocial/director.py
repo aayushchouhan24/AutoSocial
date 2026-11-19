@@ -1,0 +1,1038 @@
+"""Director: turns GTA 6 streams and gameplay (not live) into one planned long video per YouTube channel per
+day, plus extra Shorts.
+
+  1. collect  - footage library from: our own good live clips, the most-viewed Twitch GTA 6 clips, your
+                YouTube creators' past streams, long gameplay found by YouTube search, and links you paste.
+  2. scan     - long videos/VODs: audio -> transcript -> an AI scout picks the moments -> video is cut.
+  3. analyze  - every piece: transcript + frames + timeline -> AI analyst: what happens, score, tight
+                in/out, topics. Strong standalone pieces also go to the Shorts pipeline.
+  4. plan     - once a day a showrunner plans one video per YouTube channel from the library + what's
+                trending (different angle per channel, no shared footage); a critic scores the plan and
+                rewrites it.
+  5. make     - English AI voiceover (AWS Polly), 16:9 render with chapters + creator credits, thumbnail.
+  6. post     - at the posting time: YouTube upload with chapters and credits in the description.
+
+Edited YouTube videos (news, reviews) are trend signals only, never footage: Content ID would claim them.
+"""
+import asyncio
+import json
+import os
+import re
+import shutil
+import subprocess
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import List, Literal
+
+from pydantic import BaseModel
+
+from . import db, longform, publisher
+from .config import CLIPS_DIR, DATA, FFMPEG, PYTHON, yt_cookie_args
+from .events import log, publish
+from .judge import COPY_RULES, _img, ask
+from .media import frame, probe, run, timeline, timeline_text
+from .transcribe import speech_language, transcribe
+
+DIR = DATA / "director"
+SEG_DIR, VID_DIR, SRC_DIR = DIR / "segments", DIR / "videos", DIR / "sources"
+for _d in (SEG_DIR, VID_DIR, SRC_DIR):
+    _d.mkdir(parents=True, exist_ok=True)
+
+GAME = "Grand Theft Auto VI"
+GTA6 = re.compile(r"gta\s*(6|vi)\b|grand theft auto\s*(6|vi)\b", re.I)
+GAMEPLAY = re.compile(r"gameplay|walkthrough|playthrough|full game|\blive\b|stream|part \d|let'?s play", re.I)
+NEWSY = re.compile(r"\b(ign|gamespot|gameranx|kotaku|polygon|news|review|trailer|explained|reaction to)\b", re.I)
+CATEGORY = Literal["funny", "epic", "fail", "rage", "wholesome", "wtf", "skill", "story", "chaos", "discovery", "other"]
+
+FIELDS = {
+    "dsegments": dict(key=None, source=None, platform=None, login=None, channel=None, url=None, title=None, views=0,
+                      path=None, thumb=None, duration=0, summary=None, category=None, score=0, in_t=0, out_t=0,
+                      thumb_t=0, quote="", topics=[], language=None, status="new", error=None, used_by=None,
+                      short_moment_id=None, link_id=None, created_at=None, updated_at=None),
+    "dvideos": dict(day=None, account_id=None, account_name=None, status="planned", plan=None, review=None, score=0,
+                    render_path=None, thumb_path=None, duration=0, chapters=[], url=None, external_id=None,
+                    error=None, retry_at=0, created_at=None, updated_at=None, posted_at=None),
+    "dlinks": dict(key=None, url=None, origin="manual", platform=None, title=None, channel=None, login=None, views=0,
+                   duration=0, status="new", error=None, found=0, digest=None, created_at=None, updated_at=None),
+}
+db.FIELDS.update(FIELDS)
+
+
+def _now():
+    return time.time()
+
+
+def _upd(name, i, **kw):
+    db.update(name, {"id": i}, updated_at=_now(), **kw)
+
+
+def _ytdlp(args, youtube=True, timeout=1800, tag="director"):
+    cmd = [PYTHON, "-m", "yt_dlp", "--no-warnings", "--no-progress", *(yt_cookie_args(tag) if youtube else []), *args]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    if r.returncode != 0:
+        raise RuntimeError(f"yt-dlp: {(r.stderr or r.stdout).strip()[-400:]}")
+    return r.stdout
+
+
+def _is_yt(url):
+    return "youtu" in str(url)
+
+
+def _is_twitch_clip(url):
+    return "clips.twitch.tv" in url or "/clip/" in url
+
+
+def _link_file(src: Path, dst: Path):
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.unlink(missing_ok=True)
+    try:
+        os.link(src, dst)                      # same disk: instant, no extra space
+    except OSError:
+        shutil.copy2(src, dst)
+    return dst
+
+
+def credit(seg):
+    if seg.get("platform") == "twitch":
+        return f"twitch.tv/{seg['login']}"
+    return f"YouTube: {seg.get('channel') or seg.get('login')}"
+
+
+# ---------------------------------------------------------------- AI: analyst, scout, showrunner, critic
+class Analysis(BaseModel):
+    is_gta6: bool
+    summary: str
+    category: CATEGORY
+    score: int
+    in_t: float
+    out_t: float
+    thumb_t: float
+    quote: str
+    topics: List[str]
+    language: str
+    short_worthy: bool
+    short_title: str
+
+
+ANALYST = """You are the footage researcher for a network of GTA 6 YouTube channels that make long compilation
+videos and Shorts from streamers' and players' gameplay. You get one piece of footage (a stream clip or a
+section cut from a long stream/gameplay video): frames, the speech transcript and a per-second timeline.
+
+Decide:
+- is_gta6: true only if this is actually Grand Theft Auto VI gameplay (Vice City / Leonida, Lucia and Jason, the
+  GTA 6 HUD). False for GTA 5/Online, menus, loading screens, other games, or just a webcam with no gameplay.
+- summary: 1-2 plain, specific sentences: who does what, where, and how it pays off. A stranger must be able to
+  picture it. No hype words.
+- score 0-100: how strong this is as a beat in a top-tier GTA 6 compilation. 90+: everyone will share it
+  (huge surprise, hilarious, jaw-dropping spectacle or physics, legendary reaction). 70-89: clearly good. 50-69:
+  decent filler. Below 45: boring, unclear, needs too much context, or mostly talking with nothing happening.
+  Judge the payoff, the surprise, the visuals and the streamer's reaction. Hindi/Hinglish speech is normal for this
+  audience: never score down for it.
+- in_t / out_t (seconds in this file): the tightest cut that keeps the setup a viewer needs and the full payoff
+  + reaction, with no dead air at the start or end. Usually 15-75 s.
+- thumb_t: the single most striking frame (peak action or the best face/reaction), for a thumbnail.
+- quote: the best spoken line (exact words) if there is one, else "".
+- topics: 2-5 short lowercase tags a showrunner can group by (e.g. "police chase", "npc ai", "physics",
+  "boat", "strip club", "glitch", "heist", "first impressions", "map", "graphics", "wildlife", "car crash").
+- language: two-letter code of the speech ("en", "hi", ...), "none" if no speech.
+- short_worthy: works ALONE as a 20-55 s vertical Short: instantly clear, payoff fast, no setup needed.
+- short_title: a Shorts title for it (under 60 chars).
+
+Copy rules:
+""" + COPY_RULES
+
+
+class ScoutMoment(BaseModel):
+    start: float
+    end: float
+    why: str
+    guess: int
+
+
+class Scout(BaseModel):
+    digest: str
+    moments: List[ScoutMoment]
+
+
+SCOUT = """You watch (via its transcript) a long GTA 6 stream or gameplay video that already happened, for a
+YouTube channel network that makes long videos about GTA 6.
+
+1. digest (180-300 words): what actually happened in this stream/video, so a showrunner who never saw it can
+   build video ideas from it: the story/missions reached, places visited, discoveries and secrets, surprising
+   game systems (NPCs, police, physics, economy, wildlife), running jokes, the creator's strongest opinions and
+   reactions, and the best lines (quote them). Specific facts with rough timestamps, no fluff.
+2. moments: up to {n} moments worth using as footage, best first: big reactions, funny or chaotic events,
+   surprising game behaviour, spectacle, discoveries, fails, clutch plays, memorable lines, and clear visual
+   examples of things the digest mentions (they work as b-roll for narration). Each is a [start, end] window of
+   45-120 s in the video's own seconds that fully contains the setup and the payoff (the editor trims later).
+   Skip menus, loading, sponsor reads and anything not GTA 6. guess = your 0-100 estimate.
+You see the speech transcript with timestamps and the loudest stretches. Return fewer (or no) moments if the
+video has nothing good."""
+
+
+class Item(BaseModel):
+    segment_id: int
+    in_t: float
+    out_t: float
+    chapter: str
+    mode: Literal["moment", "voiceover"]
+    narration: str
+
+
+class Flash(BaseModel):
+    segment_id: int
+    t: float
+
+
+class Plan(BaseModel):
+    account_id: int
+    format: Literal["compilation", "stream_story", "countdown", "explainer", "versus", "guide"]
+    angle: str
+    title: str
+    thumb_text: str
+    thumb_segment_id: int
+    thumb_t: float
+    hook: str
+    hook_flashes: List[Flash]
+    items: List[Item]
+    outro: str
+    description: str
+    tags: List[str]
+
+
+class Plans(BaseModel):
+    plans: List[Plan]
+
+
+SHOWRUNNER = """You are the showrunner of a network of GTA 6 YouTube channels. Every day each channel posts ONE
+long video (target {mins} minutes, never under 7 or over 14). Your raw material: what happened in the streams
+and videos we watched (digests), a library of analysed footage from them and from top clips, and what is
+trending. The narrator is an English-speaking AI voice; the audience is English-speaking gamers plus a big
+Indian audience.
+
+First think like a creator: what video would people most want to watch about GTA 6 TODAY, that this material
+can actually deliver? Then pick the format that serves that idea best:
+- compilation: the best moments around one sharp theme ("Streamers vs GTA 6 police on day one").
+- stream_story: the story of one creator's stream (or one creator over several), told start to finish with
+  narration bridging the gaps ("xQc's first 8 hours in GTA 6 went exactly how you'd think"). Use that creator's
+  footage, in the order it happened.
+- countdown: a ranked top-N list, number in each chapter name, best last ("10 things GTA 6 NPCs do that...").
+- explainer: narration-led, teaches or reveals something (secrets found so far, how the police/wanted system
+  works, what streamers discovered about the map), with footage as matching visual proof.
+- versus: two creators, approaches or things compared.
+- guide: useful tips/what to know, narration-led, every tip shown on screen.
+Each channel gets a DIFFERENT idea (and ideally a different format), and must not repeat its own recent titles.
+
+For each channel you are given, plan one video:
+- angle: the idea in one sentence.
+- items: 8-18 library pieces in viewing order. Every segment_id may be used ONCE across ALL plans. Open strong,
+  keep escalating, save the best for last, avoid two similar pieces in a row. in_t/out_t are seconds inside that
+  segment's file (stay inside the analysed in/out unless a few seconds more setup helps). 15-80 s per item.
+- mode per item: "moment" = the footage is the star: short narration, then the moment plays with its own sound.
+  "voiceover" = the narration is the star (explaining, telling the story, a list entry) and the footage is
+  matching b-roll with its sound kept low. Compilations and countdowns are mostly moments; explainers and
+  guides mostly voiceover; stream stories mix both.
+- chapter: 2-5 word chapter name (shown on screen and as a YouTube chapter).
+- narration: "moment" items: 1-2 short sentences (max 30 words) that give the viewer what they need (who, where,
+  what's at stake) and build anticipation; never spoil the payoff, never describe what we are about to see in
+  detail. "voiceover" items: 2-5 sentences (max 75 words) that say something real and specific (facts from the
+  digests and summaries; never invent game facts). Never say "in this clip". Conversational, a bit witty, like
+  a good YouTube narrator. Plain words, contractions, no hype words.
+- hook: the cold open, spoken over 3-4 quick flashes (hook_flashes: segment_id + second of the most striking
+  frames, taken from items that come LATER in the video). Max 35 words: promise the payoff of the whole video
+  in a way that makes leaving impossible. No "welcome back", no "in this video".
+- outro: one or two sentences: a last line about the video + ask to subscribe for daily GTA 6 videos.
+- title: under 60 characters, specific, curiosity without lying. thumb_text: 2-4 punchy words for the
+  thumbnail that ADD to the title (never repeat it). thumb_segment_id + thumb_t: the frame for the thumbnail.
+- description: 2-3 sentences for YouTube (no chapters, no links; they are added automatically).
+- tags: 8-15 YouTube tags.
+
+Copy rules:
+""" + COPY_RULES
+
+
+class PlanScores(BaseModel):
+    hook: int
+    title_thumbnail: int
+    pacing: int
+    story: int
+    narration: int
+    variety: int
+
+
+class Review(BaseModel):
+    scores: PlanScores
+    overall: int
+    issues: List[str]
+    plan: Plan
+
+
+CRITIC = """You are the toughest YouTube retention strategist in gaming. You review a planned long GTA 6 video
+BEFORE it is made: its packaging (title + thumbnail text), the cold open, the order of the moments, the
+narration lines, and how it will hold viewers to the end. Score each 0-100 (hook, title_thumbnail, pacing,
+story, narration, variety) and give an overall 0-100 predicted performance versus other GTA 6 videos this week.
+List the concrete problems (max 8). Then return the IMPROVED plan: fix every problem you listed. You may reorder,
+drop weak items, swap in better library moments that are not used by other plans, tighten in/out, rewrite the
+narration, hook, title and thumbnail text. Keep the same account_id. Keep the rules of the original brief:
+""" + "{brief}"
+
+
+# ---------------------------------------------------------------- the Director
+class Director:
+    def __init__(self, mgr):
+        self.mgr = mgr
+        self.busy = None              # what the worker is doing right now (panel)
+        self._wake = asyncio.Event()
+
+    def cfg(self):
+        return db.settings()
+
+    def on(self):
+        return bool(self.cfg().get("dir_enabled", True))
+
+    def poke(self):
+        self._wake.set()
+
+    async def run(self):
+        # anything cut off by a restart goes back in the queue
+        db.update("dsegments", {"status": {"$in": ["analyzing"]}}, status="new")
+        db.update("dsegments", {"status": "cutting"}, status="failed", error="interrupted by a restart")
+        db.update("dlinks", {"status": "scanning"}, status="new")
+        db.update("dvideos", {"status": {"$in": ["voicing", "rendering"]}}, status="planned")
+        db.update("dvideos", {"status": "posting"}, status="ready")
+        await asyncio.sleep(20)
+        await asyncio.gather(self._collect_loop(), self._work_loop(), self._daily_loop())
+
+    # ------------------------------------------------------------ collect
+    async def _collect_loop(self):
+        last_yt = 0
+        while True:
+            if self.on():
+                for fn in (self.collect_live, self.collect_twitch):
+                    try:
+                        await fn()
+                    except Exception as e:
+                        log(f"director: {fn.__name__} failed: {e}", "warn")
+                if _now() - last_yt > 2 * 3600:
+                    last_yt = _now()
+                    try:
+                        await asyncio.to_thread(self.collect_youtube)
+                    except Exception as e:
+                        log(f"director: YouTube discovery failed: {e}", "warn")
+                try:
+                    await asyncio.to_thread(self.cleanup)
+                except Exception as e:
+                    log(f"director: cleanup failed: {e}", "warn")
+                self.poke()
+            await asyncio.sleep(15 * 60)
+
+    async def collect_live(self):
+        """Our own live clips that scored well: already transcribed, judged and scored."""
+        cfg = self.cfg()
+        rows = db.find("moments", {"status": {"$in": ["review", "approved", "scheduled", "posted"]},
+                                   "created_at": {"$gt": _now() - 72 * 3600}, "clip_path": {"$ne": None}},
+                       fields=["channel", "title", "judge", "virality", "clip_path", "stream_title", "game",
+                               "category_guess", "created_at", "trigger"])
+        n = 0
+        for m in rows:
+            key = f"live:{m['id']}"
+            if m.get("trigger") == "director" or db.exists("dsegments", {"key": key}):
+                continue
+            raw = Path(m["clip_path"] or "")
+            j = db.jl(m.get("judge"), {}) or {}
+            v = db.jl(m.get("virality"), {}) or {}
+            gta = GTA6.search(f"{m.get('game') or ''} {m.get('stream_title') or ''} {m.get('title') or ''}")
+            score = int(v.get("virality_score") or round(float(j.get("confidence") or 0) * 60))
+            if not raw.exists() or not gta or score < int(cfg.get("dir_min_segment_score", 45)):
+                continue
+            login = m["channel"]
+            sid = db.insert("dsegments", dict(FIELDS["dsegments"], key=key, source="live",
+                                              platform="youtube" if login.startswith("yt-") else "twitch",
+                                              login=login.removeprefix("yt-"), channel=login.removeprefix("yt-"),
+                                              url=self._channel_url(login), title=m.get("title"),
+                                              status="new", short_moment_id=m["id"],
+                                              created_at=m["created_at"], updated_at=_now()))
+            _upd("dsegments", sid, path=str(_link_file(raw, SEG_DIR / f"{sid}.mp4")))
+            n += 1
+        if n:
+            log(f"director: {n} good live clips added to the library")
+
+    def _channel_url(self, login):
+        ch = db.find_one("channels", {"login": login}) or {}
+        return ch.get("url") or (f"https://twitch.tv/{login}" if not login.startswith("yt-") else None)
+
+    async def collect_twitch(self):
+        """Most-viewed GTA 6 clips on Twitch (48 h): viewers already picked the moments."""
+        helix = self.mgr.helix
+        if not helix.enabled:
+            return
+        cfg = self.cfg()
+        gid = await helix.game_id(GAME)
+        if not gid:
+            return
+        since = datetime.fromtimestamp(_now() - 48 * 3600, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        clips = await helix.get("clips", {"game_id": gid, "started_at": since, "first": 100})
+        langs = [l[:2] for l in (cfg.get("auto_languages") or [])]
+        watched = {c["login"] for c in db.find("channels", fields=["login"])}
+        n = 0
+        for c in clips:
+            login = re.sub(r"[^a-z0-9_]", "", c["broadcaster_name"].lower()) or c["broadcaster_id"]
+            if c["view_count"] < int(cfg.get("dir_twitch_min_views", 1500)) and login not in watched:
+                continue
+            if langs and (c.get("language") or "")[:2] not in langs and login not in watched:
+                continue
+            key = f"twclip:{c['id']}"
+            if db.exists("dsegments", {"key": key}):
+                continue
+            db.insert("dsegments", dict(FIELDS["dsegments"], key=key, source="twitch_clip", platform="twitch",
+                                        login=login, channel=c["broadcaster_name"], url=c["url"], title=c["title"],
+                                        views=c["view_count"], created_at=_now(), updated_at=_now()))
+            n += 1
+            if n >= 30:
+                break
+        self._save_trends("twitch", [(c["view_count"], c["title"], c["broadcaster_name"]) for c in clips[:40]])
+        # past broadcasts of your watched Twitch streamers who played GTA 6: watched (scanned) like YouTube streams
+        gta_logins = {m["channel"] for m in db.find("moments", {"created_at": {"$gt": _now() - 72 * 3600},
+                                                                "game": {"$regex": "Grand Theft Auto VI|GTA 6"}},
+                                                    fields=["channel"]) if not m["channel"].startswith("yt-")}
+        for lg in sorted(gta_logins & watched):
+            try:
+                uid = await helix.user_id(lg)
+                vods = await helix.get("videos", {"user_id": uid, "type": "archive", "first": 2}) if uid else []
+            except Exception as e:
+                log(f"director: {lg} VOD list failed: {e}", "warn")
+                continue
+            for v in vods:
+                dur = sum(int(x) * {"h": 3600, "m": 60, "s": 1}[u] for x, u in re.findall(r"(\d+)([hms])", v.get("duration") or ""))
+                made = datetime.fromisoformat(v["created_at"].replace("Z", "+00:00")).timestamp()
+                if dur < 3600 or made < _now() - 72 * 3600 or (lg in self.mgr.live and made + dur > _now() - 600):
+                    continue                     # too short/old, or still live (the live recorder has that)
+                self._add_link(v["url"], "creator", {"id": f"tw{v['id']}", "title": v["title"], "channel": v["user_name"],
+                                                     "view_count": v.get("view_count"), "duration": dur}, lg)
+        if n:
+            log(f"director: {n} top Twitch GTA 6 clips queued for analysis")
+
+    def collect_youtube(self):
+        """Your YouTube creators' past streams + long GTA 6 gameplay from search (to scan) + trend titles."""
+        found = 0
+        for ch in db.find("channels", {"login": {"$regex": "^yt-"}, "enabled": 1}, fields=["login", "url"]):
+            if not ch.get("url"):
+                continue
+            try:
+                out = _ytdlp(["--flat-playlist", "--playlist-end", "4", "-j", "--extractor-args",
+                              "youtubetab:approximate_date", ch["url"].rstrip("/") + "/streams"], timeout=120)
+            except Exception as e:
+                log(f"director: {ch['login']} streams list failed: {e}", "warn")
+                continue
+            for line in out.splitlines():
+                e = json.loads(line)
+                ts = e.get("timestamp") or 0
+                if e.get("live_status") in ("is_live", "is_upcoming") or (e.get("duration") or 0) < 900:
+                    continue
+                if ts and ts < _now() - 72 * 3600:
+                    continue
+                found += self._add_link(f"https://www.youtube.com/watch?v={e['id']}", "creator", e, ch["login"])
+        # search: trends (titles + views) and long gameplay to scan
+        try:
+            out = _ytdlp(["--flat-playlist", "--playlist-end", "40", "-j",
+                          "https://www.youtube.com/results?search_query=GTA+6&sp=EgQIAxAB"], timeout=120)
+            es = [json.loads(l) for l in out.splitlines() if l.strip()]
+        except Exception as e:
+            log(f"director: YouTube search failed: {e}", "warn")
+            es = []
+        es.sort(key=lambda e: -(e.get("view_count") or 0))
+        self._save_trends("youtube", [(e.get("view_count") or 0, e.get("title"), e.get("channel")) for e in es[:30]])
+        for e in es:
+            t = e.get("title") or ""
+            if ((e.get("duration") or 0) >= 2400 and GTA6.search(t) and GAMEPLAY.search(t)
+                    and not NEWSY.search(f"{t} {e.get('channel') or ''}")):
+                found += self._add_link(f"https://www.youtube.com/watch?v={e['id']}", "search", e)
+        if found:
+            log(f"director: {found} YouTube streams/gameplay videos queued to scan")
+
+    def _add_link(self, url, origin, e=None, login=None):
+        e = e or {}
+        key = f"yt:{e['id']}" if e.get("id") else f"url:{url}"
+        if db.exists("dlinks", {"key": key}):
+            return 0
+        db.insert("dlinks", dict(FIELDS["dlinks"], key=key, url=url, origin=origin,
+                                 platform="youtube" if _is_yt(url) else "twitch", title=e.get("title"),
+                                 channel=e.get("channel") or (login or "").removeprefix("yt-"), login=login,
+                                 views=e.get("view_count") or 0, duration=e.get("duration") or 0,
+                                 created_at=_now(), updated_at=_now()))
+        return 1
+
+    def add_manual(self, url):
+        url = url.strip()
+        if not re.match(r"https?://", url):
+            raise ValueError("paste a full link (https://...)")
+        if _is_twitch_clip(url):
+            key = f"url:{url}"
+            if db.exists("dsegments", {"key": key}):
+                raise ValueError("already in the library")
+            m = re.search(r"(?:clips\.twitch\.tv/|twitch\.tv/([^/]+)/clip/)", url)
+            login = (m.group(1) if m and m.group(1) else "") or "twitch"
+            sid = db.insert("dsegments", dict(FIELDS["dsegments"], key=key, source="manual", platform="twitch",
+                                              login=login.lower(), channel=login, url=url, created_at=_now(),
+                                              updated_at=_now()))
+            self.poke()
+            return {"segment": sid}
+        if not self._add_link(url, "manual"):
+            raise ValueError("this link was already added")
+        self.poke()
+        return {"ok": True}
+
+    def _save_trends(self, src, rows):
+        db.col("dtrends").replace_one({"_id": src}, {"_id": src, "ts": _now(), "rows": rows}, upsert=True)
+
+    def trends_text(self):
+        out = []
+        for d in db.col("dtrends").find():
+            out.append(f"Top {'Twitch clips' if d['_id'] == 'twitch' else 'YouTube videos this week'} for GTA 6:")
+            out += [f"  {int(v or 0):>9,} views  {t}  ({c})" for v, t, c in d.get("rows", [])[:25]]
+        return "\n".join(out) or "(no trend data yet)"
+
+    # ------------------------------------------------------------ worker
+    async def _work_loop(self):
+        while True:
+            did = False
+            if self.on():
+                try:
+                    did = await self._next_job()
+                except Exception as e:
+                    log(f"director: job failed: {e}", "error")
+                finally:
+                    self.busy = None
+            if not did:
+                self._wake.clear()
+                try:
+                    await asyncio.wait_for(self._wake.wait(), 30)
+                except asyncio.TimeoutError:
+                    pass
+
+    async def _next_job(self):
+        v = db.find_one("dvideos", {"status": "planned"}, sort=[("id", 1)])
+        if v:
+            await self.make(v["id"])
+            return True
+        link = db.find_one("dlinks", {"status": "new", "origin": "manual"}, sort=[("id", 1)])
+        if not link and self._scans_today() < int(self.cfg().get("dir_youtube_scans_per_day", 4)):
+            for origin in ("creator", "search"):
+                link = db.find_one("dlinks", {"status": "new", "origin": origin},
+                                   sort=[("views", -1)] if origin == "search" else [("id", -1)])
+                if link:
+                    break
+        seg = db.find_one("dsegments", {"status": "new"}, sort=[("views", -1), ("id", -1)])
+        # new library pieces first (cheap), long scans when the analysis queue is empty
+        if seg:
+            await self.analyze(seg["id"])
+            return True
+        if link:
+            await self.scan(link["id"])
+            return True
+        return False
+
+    def _scans_today(self):
+        day0 = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+        return db.count("dlinks", {"origin": {"$ne": "manual"}, "status": {"$in": ["done", "scanning", "failed"]},
+                                   "updated_at": {"$gt": day0}})
+
+    async def _transcribe(self, path, channel=None):
+        """Shares the live pipeline's GPU slot. Your YouTube creators ("yt-..." in Channels) get their speech
+        language from Settings; everything else is auto-detected."""
+        async with self.mgr.pipeline.gpu:
+            return await asyncio.to_thread(transcribe, path, self.cfg(), speech_language(channel or "", self.cfg()))
+
+    @staticmethod
+    def _creator(seg):
+        login = f"yt-{seg.get('login')}"
+        return login if seg.get("platform") == "youtube" and db.exists("channels", {"login": login}) else None
+
+    # ------------------------------------------------------------ scan (long video / VOD -> segments)
+    async def scan(self, lid):
+        link = db.find_one("dlinks", {"id": lid})
+        _upd("dlinks", lid, status="scanning", error=None)
+        self.busy = f"Scanning {link.get('title') or link['url']}"
+        work = SRC_DIR / str(lid)
+        work.mkdir(parents=True, exist_ok=True)
+        try:
+            n = await self._scan(link, work)
+            _upd("dlinks", lid, status="done", found=n)
+            log(f"director: scanned {link.get('title') or link['url']}: {n} moments")
+        except Exception as e:
+            _upd("dlinks", lid, status="failed", error=str(e)[-500:])
+            log(f"director: scan failed ({link['url']}): {e}", "warn")
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+    async def _scan(self, link, work):
+        yt = _is_yt(link["url"])
+        meta = json.loads(await asyncio.to_thread(_ytdlp, ["-J", link["url"]], yt, 180))
+        if meta.get("is_live") or meta.get("live_status") == "is_live":
+            raise RuntimeError("still live: the live recorder handles it")
+        title, chan = meta.get("title") or "", meta.get("channel") or meta.get("uploader") or ""
+        if link["origin"] != "creator" and not GTA6.search(f"{title} {meta.get('description') or ''}"[:3000]) \
+                and link["origin"] != "manual":
+            raise RuntimeError("not GTA 6")
+        dur = float(meta.get("duration") or 0)
+        limit = min(dur or 4 * 3600, 4 * 3600)
+        _upd("dlinks", link["id"], title=title, channel=chan, duration=dur, views=meta.get("view_count") or 0)
+        # 1) audio (native download: fast) -> transcript in 10-minute chunks so live clips can share the GPU
+        await asyncio.to_thread(_ytdlp, ["-f", "ba[ext=m4a]/ba/b", "-o", str(work / "audio.%(ext)s"), link["url"]],
+                                yt, 3600)
+        audio = next(work.glob("audio.*"))
+        lines, loud = [], []
+        for c0 in range(0, int(limit), 600):
+            chunk = work / f"c{c0}.wav"
+            await asyncio.to_thread(run, [FFMPEG, "-y", "-hide_banner", "-loglevel", "error", "-ss", str(c0), "-t", "600",
+                                          "-i", str(audio), "-ac", "1", "-ar", "16000", str(chunk)])
+            tx = await self._transcribe(chunk, link.get("login"))
+            lines += [f"[{longform.ts(c0 + s['s'])}] {s['text']}" for s in tx["segments"]]
+            loud += self._loudness(chunk, c0)
+            chunk.unlink(missing_ok=True)
+        top = sorted(loud, key=lambda x: -x[1])[:30]
+        n_want = max(4, min(14, int(limit // 900) + 3))
+        text = (f"Video: {title}\nChannel: {chan}\nLength: {longform.ts(limit)}\n\nLOUDEST 10-second stretches "
+                f"(start, dBFS): {', '.join(f'{longform.ts(t)} {db_:.0f}' for t, db_ in sorted(top))}\n\n"
+                f"TRANSCRIPT:\n" + "\n".join(lines)[:180000])
+        resp = await asyncio.to_thread(ask, SCOUT.format(n=n_want), [{"type": "text", "text": text}], Scout, self.cfg())
+        _upd("dlinks", link["id"], digest=resp.parsed_output.digest)
+        moments = [m for m in resp.parsed_output.moments if 0 <= m.start < m.end <= limit + 5][:n_want]
+        if not moments:
+            return 0
+        # 2) full video (native download), cut each moment with padding, drop the big file
+        await asyncio.to_thread(_ytdlp, ["-f", "bv*[height<=1080][vcodec^=avc1]+ba/bv*[height<=1080]+ba/b[height<=1080]/b",
+                                         "--merge-output-format", "mp4", "-o", str(work / "full.%(ext)s"), link["url"]],
+                                yt, 7200)
+        full = next(p for p in work.glob("full.*") if p.suffix in (".mp4", ".mkv", ".webm"))
+        login = (link.get("login") or re.sub(r"[^a-z0-9_]", "", chan.lower())).removeprefix("yt-")
+        n = 0
+        for m in moments:
+            a, b = max(0.0, m.start - 8), m.end + 8
+            sid = db.insert("dsegments", dict(FIELDS["dsegments"], key=f"{link['key']}@{int(m.start)}",
+                                              source="youtube" if yt else "twitch_vod",
+                                              platform="youtube" if yt else "twitch", login=login, channel=chan,
+                                              url=link["url"] + (f"&t={int(m.start)}" if yt else ""), title=title,
+                                              views=link.get("views") or meta.get("view_count") or 0,
+                                              summary=m.why, link_id=link["id"], status="cutting",
+                                              created_at=_now(), updated_at=_now()))
+            out = SEG_DIR / f"{sid}.mp4"
+            try:
+                await asyncio.to_thread(run, [FFMPEG, "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{a:.2f}",
+                                              "-i", str(full), "-t", f"{b - a:.2f}", "-map", "0:v:0", "-map", "0:a:0?",
+                                              "-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart",
+                                              str(out)])
+                _upd("dsegments", sid, path=str(out), status="new")
+                n += 1
+            except Exception as e:
+                _upd("dsegments", sid, status="failed", error=str(e)[-300:])
+        return n
+
+    @staticmethod
+    def _loudness(wav, offset):
+        import numpy as np
+        pcm = run([FFMPEG, "-hide_banner", "-loglevel", "error", "-i", str(wav), "-ac", "1", "-ar", "8000", "-f", "s16le",
+                   "pipe:1"])
+        a = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
+        out = []
+        for i in range(0, len(a), 80000):
+            seg = a[i:i + 80000]
+            if len(seg):
+                out.append((offset + i // 8000, float(20 * np.log10(np.sqrt(np.mean(seg * seg)) + 1e-9))))
+        return out
+
+    # ------------------------------------------------------------ analyze one library piece
+    async def analyze(self, sid):
+        seg = db.find_one("dsegments", {"id": sid})
+        cfg = self.cfg()
+        self.busy = f"Analysing {seg.get('channel')}: {seg.get('title') or seg.get('url')}"
+        _upd("dsegments", sid, status="analyzing")
+        try:
+            path = Path(seg["path"]) if seg.get("path") else None
+            if not path or not path.exists():
+                path = SEG_DIR / f"{sid}.mp4"
+                await asyncio.to_thread(_ytdlp, ["-f", "best[height<=1080]/best", "--force-overwrites", "-o", str(path),
+                                                 seg["url"]], _is_yt(seg["url"]), 600)
+                _upd("dsegments", sid, path=str(path))
+            info = await asyncio.to_thread(probe, path)
+            dur = info["duration"]
+            if dur < 5:
+                raise RuntimeError("too short")
+            tx = await self._transcribe(path, self._creator(seg))
+            rows = await asyncio.to_thread(timeline, path, tx.get("words", []), [], 0)
+            fr = []
+            for i, f in enumerate((0.12, 0.4, 0.68, 0.9)):
+                fr.append((f * dur, await asyncio.to_thread(frame, path, f * dur, SEG_DIR / f"{sid}_f{i}.jpg")))
+            text = (f"Creator: {seg.get('channel')} ({seg.get('platform')})\nSource title: {seg.get('title') or '?'}\n"
+                    f"Views: {seg.get('views') or '?'}\nLength: {dur:.1f}s\n"
+                    + (f"Scout note: {seg['summary']}\n" if seg.get("summary") else "")
+                    + f"\nTRANSCRIPT ({tx.get('language')}):\n"
+                    + ("\n".join(f"[{s['s']:6.1f}-{s['e']:6.1f}] {s['text']}" for s in tx["segments"]) or "(no speech)")
+                    + "\n\nPER-SECOND TIMELINE (loudness dBFS, motion, scene cut, words):\n"
+                    + timeline_text(rows, every=2)
+                    + f"\n\nFrames above are at: {', '.join(f'{t:.0f}s' for t, _ in fr)}.")
+            resp = await asyncio.to_thread(ask, ANALYST, [_img(p) for _, p in fr] + [{"type": "text", "text": text}],
+                                           Analysis, cfg)
+            for _, p in fr:
+                p.unlink(missing_ok=True)
+            a = resp.parsed_output.model_dump()
+            a_in = max(0.0, min(a["in_t"], dur - 3))
+            a_out = min(dur, max(a["out_t"], a_in + 5))
+            thumb_t = min(max(a["thumb_t"], 0), dur - 0.2)
+            thumb = await asyncio.to_thread(frame, path, thumb_t, SEG_DIR / f"{sid}.jpg", 480)
+            langs = [l[:2] for l in (cfg.get("auto_languages") or [])]
+            why = (None if a["is_gta6"] else "not GTA 6 gameplay") or \
+                  (f"speech is {a['language']}" if langs and a["language"] not in langs + ["none", ""] else None) or \
+                  (f"score {a['score']} below {cfg.get('dir_min_segment_score', 45)}"
+                   if a["score"] < int(cfg.get("dir_min_segment_score", 45)) else None)
+            _upd("dsegments", sid, status="rejected" if why else "ready", error=why, duration=dur, summary=a["summary"],
+                 category=a["category"], score=int(a["score"]), in_t=round(a_in, 2), out_t=round(a_out, 2),
+                 thumb_t=round(thumb_t, 2), quote=a["quote"], topics=a["topics"][:6], language=a["language"],
+                 thumb=str(thumb))
+            log(f"director: #{sid} {seg.get('channel')}: {a['score']} {a['category']} - {a['summary'][:90]}"
+                + (f" (dropped: {why})" if why else ""))
+            if (not why and a["short_worthy"] and cfg.get("dir_make_shorts", True) and seg["source"] != "live"
+                    and a["score"] >= int(cfg.get("dir_short_min_score", 62))):
+                await self.to_shorts(sid, path, a, dur)
+        except Exception as e:
+            _upd("dsegments", sid, status="failed", error=str(e)[-400:])
+            log(f"director: analysis #{sid} failed: {e}", "warn")
+        publish("director", None)
+
+    async def to_shorts(self, sid, path, a, dur):
+        """A strong standalone moment also becomes a Short through the normal pipeline (judge, render, critic,
+        autopilot), competing on score with the live clips."""
+        seg = db.find_one("dsegments", {"id": sid})
+        login = seg["login"] if seg["platform"] == "twitch" else f"yt-{seg['login']}"
+        now = _now()
+        mid = db.insert("moments", dict(db.FIELDS["moments"], channel=login, peak_ts=now - dur + (a["in_t"] + a["out_t"]) / 2,
+                                        start_ts=now - dur, end_ts=now, score=round(a["score"] / 10, 2),
+                                        category_guess=a["category"] if a["category"] in ("funny", "epic", "fail", "rage",
+                                                                                          "wholesome", "wtf", "skill") else "other",
+                                        signals={"clip_start_ts": now - dur, "director_segment": sid,
+                                                 "source_url": seg["url"]},
+                                        trigger="director", status="transcribing", stream_title=seg.get("title"),
+                                        game="GTA 6", created_at=now, updated_at=now))
+        raw = _link_file(path, CLIPS_DIR / str(mid) / "raw.mp4")
+        db.update_moment(mid, clip_path=str(raw))
+        _upd("dsegments", sid, short_moment_id=mid)
+        await self.mgr.pipeline.enqueue(mid)
+        log(f"director: #{sid} sent to Shorts as clip #{mid}")
+
+    # ------------------------------------------------------------ daily: plan + post
+    def post_time(self, day: str):
+        hh, mm = (str(self.cfg().get("dir_post_time") or "14:30").split(":") + ["0"])[:2]
+        return datetime.strptime(day, "%Y-%m-%d").replace(hour=int(hh), minute=int(mm), tzinfo=timezone.utc).timestamp()
+
+    async def _daily_loop(self):
+        while True:
+            try:
+                if self.on():
+                    day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+                    if _now() >= self.post_time(day) - 5 * 3600 and self._needs_plan(day):
+                        await self.plan_day(day)
+                    await self.post_due()
+            except Exception as e:
+                log(f"director: daily step failed: {e}", "error")
+            await asyncio.sleep(60)
+
+    def long_accounts(self):
+        return [a for a in publisher.accounts(enabled_only=True) if a["platform"] == "youtube"]
+
+    def _needs_plan(self, day):
+        have = {v["account_id"] for v in db.find("dvideos", {"day": day}, fields=["account_id"])}
+        return any(a["id"] not in have for a in self.long_accounts())
+
+    def library(self):
+        return db.find("dsegments", {"status": "ready", "used_by": None, "created_at": {"$gt": _now() - 96 * 3600}},
+                       sort=[("score", -1)], limit=140)
+
+    async def plan_day(self, day, replace=False):
+        cfg = self.cfg()
+        existing = {v["account_id"]: v for v in db.find("dvideos", {"day": day})}
+        accs = [a for a in self.long_accounts()
+                if a["id"] not in existing or (replace and existing[a["id"]]["status"] not in ("posted", "posting"))]
+        if not accs:
+            return 0
+        if replace:
+            for a in accs:
+                if a["id"] in existing:
+                    self._drop_video(existing[a["id"]]["id"])
+        lib = self.library()
+        if len(lib) < 8:
+            log(f"director: only {len(lib)} ready library moments, need 8+ to plan long videos; trying again later", "warn")
+            return 0
+        self.busy = "Planning today's long videos"
+        mins = int(cfg.get("dir_video_minutes", 10))
+        brief = SHOWRUNNER.format(mins=mins)
+        segs = {s["id"]: s for s in lib}
+        text = (f"CHANNELS TO PLAN FOR:\n" + "\n".join(
+                    f"- account_id {a['id']}: \"{a['name']}\". Recent titles: "
+                    + ("; ".join(v["plan"]["title"] for v in db.find("dvideos", {"account_id": a["id"], "plan": {"$ne": None}},
+                                                                     sort=[("id", -1)], limit=12)) or "none")
+                for a in accs)
+                + f"\n\nWHAT IS TRENDING:\n{self.trends_text()}\n\nSTREAMS AND VIDEOS WE WATCHED (digests):\n"
+                + self.digests_text()
+                + f"\n\nLIBRARY ({len(lib)} pieces, best first; 'from source N' = cut from digest N):\n"
+                + "\n".join(self._seg_line(s) for s in lib))
+        try:
+            resp = await asyncio.to_thread(ask, brief, [{"type": "text", "text": text}], Plans, cfg)
+        except Exception as e:
+            log(f"director: planning failed: {e}", "error")
+            return 0
+        used, made = set(), 0
+        for p in resp.parsed_output.plans:
+            acc = next((a for a in accs if a["id"] == p.account_id), None)
+            if not acc or db.exists("dvideos", {"day": day, "account_id": acc["id"]}):
+                continue
+            plan = self._clean(p.model_dump(), segs, used)
+            if len(plan["items"]) < 6:
+                continue
+            others = used - {i["segment_id"] for i in plan["items"]}
+            review = None
+            try:
+                crit = brief + "\n\nSegments used by the other channels' plans (do not use): " + \
+                       (", ".join(map(str, sorted(others))) or "none")
+                rv = await asyncio.to_thread(ask, CRITIC.replace("{brief}", crit),
+                                             [{"type": "text", "text": f"PLAN:\n{json.dumps(plan, ensure_ascii=False)}\n\n"
+                                                                       f"LIBRARY:\n{text.split('LIBRARY', 1)[1]}"}], Review, cfg)
+                review = rv.parsed_output.model_dump()
+                fixed = self._clean(review.pop("plan"), segs, others)
+                if len(fixed["items"]) >= 6:
+                    plan = fixed
+            except Exception as e:
+                log(f"director: critic failed, keeping the first plan: {e}", "warn")
+            used |= {i["segment_id"] for i in plan["items"]}
+            score = int((review or {}).get("overall") or 0)
+            bad = review is not None and score < int(cfg.get("dir_min_video_score", 55))
+            vid = db.insert("dvideos", dict(FIELDS["dvideos"], day=day, account_id=acc["id"], account_name=acc["name"],
+                                            status="rejected" if bad else "planned", plan=plan, review=review, score=score,
+                                            error=f"critic predicted {score}, below {cfg.get('dir_min_video_score', 55)}" if bad else None,
+                                            created_at=_now(), updated_at=_now()))
+            if not bad:
+                db.update("dsegments", {"id": {"$in": [i["segment_id"] for i in plan["items"]]}}, used_by=vid)
+            made += 1
+            log(f"director: planned for {acc['name']}: \"{plan['title']}\" ({len(plan['items'])} moments, critic {score})"
+                + (" - below the bar, not made" if bad else ""))
+        publish("director", None)
+        self.poke()
+        return made
+
+    def digests_text(self):
+        rows = db.find("dlinks", {"digest": {"$ne": None}, "updated_at": {"$gt": _now() - 96 * 3600}},
+                       sort=[("id", -1)], limit=15)
+        return "\n\n".join(f"[source {l['id']}] {l.get('channel')}: \"{l.get('title')}\" "
+                           f"({longform.ts(l.get('duration') or 0)})\n{l['digest']}" for l in rows) or "(none yet)"
+
+    @staticmethod
+    def _seg_line(s):
+        return (f"[{s['id']}] {s.get('channel')} ({s.get('platform')})"
+                + (f" from source {s['link_id']}" if s.get("link_id") else "")
+                + f" score {s['score']} {s.get('category')} "
+                f"| in {s['in_t']:.0f}s out {s['out_t']:.0f}s of {s['duration']:.0f}s | views {s.get('views') or '-'} "
+                f"| topics: {', '.join(s.get('topics') or [])} | {s.get('summary')}"
+                + (f' | quote: "{s["quote"]}"' if s.get("quote") else ""))
+
+    @staticmethod
+    def _clean(plan, segs, taken):
+        """Keep only library moments that exist and aren't used elsewhere; clamp cuts to the file."""
+        items, seen = [], set()
+        for it in plan.get("items", []):
+            s = segs.get(it["segment_id"])
+            if not s or it["segment_id"] in taken or it["segment_id"] in seen:
+                continue
+            a = max(0.0, min(float(it["in_t"]), s["duration"] - 4))
+            b = min(s["duration"], max(float(it["out_t"]), a + 6))
+            if b - a < 6:
+                continue
+            seen.add(it["segment_id"])
+            items.append({**it, "in_t": round(a, 2), "out_t": round(b, 2), "mode": it.get("mode") or "moment",
+                          "chapter": longform.clean_chapter(it["chapter"]), "narration": str(it["narration"]).strip()})
+        plan["items"] = items
+        ids = {i["segment_id"] for i in items}
+        fl = [f for f in plan.get("hook_flashes", []) if f["segment_id"] in ids][:4]
+        if len(fl) < 3:
+            fl = [{"segment_id": i["segment_id"], "t": (i["in_t"] + i["out_t"]) / 2} for i in items[-3:]]
+        plan["hook_flashes"] = fl
+        if plan.get("thumb_segment_id") not in ids:
+            best = max(items, key=lambda i: segs[i["segment_id"]]["score"]) if items else None
+            if best:
+                plan["thumb_segment_id"], plan["thumb_t"] = best["segment_id"], segs[best["segment_id"]]["thumb_t"]
+        return plan
+
+    def _drop_video(self, vid):
+        db.update("dsegments", {"used_by": vid}, used_by=None)
+        v = db.find_one("dvideos", {"id": vid})
+        if v:
+            shutil.rmtree(VID_DIR / str(vid), ignore_errors=True)
+        db.delete("dvideos", {"id": vid})
+
+    # ------------------------------------------------------------ make (voice + render)
+    async def make(self, vid):
+        v = db.find_one("dvideos", {"id": vid})
+        plan, cfg = v["plan"], self.cfg()
+        work = VID_DIR / str(vid)
+        work.mkdir(parents=True, exist_ok=True)
+        segs = {s["id"]: s for s in db.find("dsegments", {"id": {"$in": [i["segment_id"] for i in plan["items"]]
+                                                                     + [plan["thumb_segment_id"]]}})}
+        voice = str(cfg.get("dir_voice") or "Matthew")
+        try:
+            self.busy = f"Voiceover: {plan['title']}"
+            _upd("dvideos", vid, status="voicing", error=None)
+            publish("director", None)
+            lines = [("hook", plan["hook"])] + [(f"i{k}", it["narration"]) for k, it in enumerate(plan["items"])] + \
+                    [("outro", plan["outro"])]
+            vo = {}
+            for name, txt in lines:
+                if txt.strip():
+                    p = work / f"vo_{name}.mp3"
+                    vo[name] = (p, await asyncio.to_thread(longform.speak, txt, p, voice))
+            self.busy = f"Rendering: {plan['title']}"
+            _upd("dvideos", vid, status="rendering")
+            publish("director", None)
+            parts, chapters, t = [], [], 0.0
+            # cold open: flashes + hook narration
+            mont = await asyncio.to_thread(longform.montage, [(Path(segs[f["segment_id"]]["path"]), f["t"])
+                                                               for f in plan["hook_flashes"]], work / "flash.mp4")
+            hp = work / "p000.mp4"
+            hd = await asyncio.to_thread(longform.part, mont, 0, probe(mont)["duration"], hp, *(vo.get("hook") or (None, 0)),
+                                         0.15, None, None, False, 0.22)
+            parts.append(hp)
+            chapters.append((0.0, "Intro"))
+            t += hd
+            for k, it in enumerate(plan["items"]):
+                s = segs[it["segment_id"]]
+                narr, nl = vo.get(f"i{k}") or (None, 0.0)
+                b = it["out_t"]
+                if it.get("mode") == "voiceover":
+                    # b-roll under the narration: use more of the file rather than freezing the last frame
+                    a, need = it["in_t"], nl + 1.2
+                    if b - a < need:
+                        b = min(s["duration"], a + need)
+                        a = max(0.0, b - need)
+                    duck = 0.08
+                else:
+                    a = max(0.0, it["in_t"] - (nl * 0.6 if nl else 0))  # some pre-roll under the narration
+                    duck = 0.16
+                p = work / f"p{k + 1:03d}.mp4"
+                d = await asyncio.to_thread(longform.part, Path(s["path"]), a, b, p, narr, nl, 0.3,
+                                            it["chapter"], credit(s), True, duck)
+                parts.append(p)
+                chapters.append((t, it["chapter"]))
+                t += d
+            ts_ = segs[plan["thumb_segment_id"]]
+            thumb = await asyncio.to_thread(longform.thumbnail, Path(ts_["path"]), plan["thumb_t"], plan["thumb_text"],
+                                            work / "thumb.jpg")
+            still = await asyncio.to_thread(frame, Path(ts_["path"]), plan["thumb_t"], work / "still.jpg", 1920)
+            op = work / "p999.mp4"
+            t += await asyncio.to_thread(longform.still, still, op, *(vo.get("outro") or (None, 0)),
+                                         "NEW GTA 6 VIDEOS EVERY DAY")
+            parts.append(op)
+            final = await asyncio.to_thread(longform.concat, parts, work / "final.mp4")
+            for p in parts + [mont, still]:
+                Path(p).unlink(missing_ok=True)
+            for p, _ in vo.values():
+                p.unlink(missing_ok=True)
+            chapters = [c for i, c in enumerate(chapters) if i == 0 or c[0] - chapters[i - 1][0] >= 10]
+            _upd("dvideos", vid, status="ready", render_path=str(final), thumb_path=str(thumb), duration=round(t, 1),
+                 chapters=[[round(a, 1), b] for a, b in chapters])
+            log(f"director: made \"{plan['title']}\" for {v['account_name']} ({longform.ts(t)})")
+        except Exception as e:
+            _upd("dvideos", vid, status="failed", error=str(e)[-600:])
+            log(f"director: making video #{vid} failed: {e}", "error")
+        publish("director", None)
+
+    # ------------------------------------------------------------ post
+    async def post_due(self, vid=None, force=False):
+        q = {"id": vid} if vid else {"status": "ready"}
+        for v in db.find("dvideos", q):
+            if v["status"] != "ready" or (not force and (_now() < self.post_time(v["day"]) or _now() < (v.get("retry_at") or 0))):
+                continue
+            acc = db.find_one("accounts", {"id": v["account_id"]})
+            if not acc:
+                _upd("dvideos", v["id"], status="failed", error="account removed")
+                continue
+            _upd("dvideos", v["id"], status="posting")
+            publish("director", None)
+            try:
+                ext, url = await asyncio.to_thread(self._upload, acc, v)
+                _upd("dvideos", v["id"], status="posted", url=url, external_id=ext, posted_at=_now(), error=None)
+                db.update("dsegments", {"used_by": v["id"]}, status="used")
+                Path(v["render_path"]).unlink(missing_ok=True)          # video files are deleted after upload
+                log(f"director: posted \"{v['plan']['title']}\" to {acc['name']}: {url}")
+            except Exception as e:
+                msg = str(e)
+                limit = "uploadLimitExceeded" in msg or "exceeded the number of videos" in msg
+                _upd("dvideos", v["id"], status="ready", error=msg[-500:], retry_at=_now() + (3 if limit else 1) * 3600)
+                log(f"director: upload to {acc['name']} failed, retrying later: {msg[-200:]}", "error")
+            publish("director", None)
+
+    def _upload(self, acc, v):
+        from googleapiclient.http import MediaFileUpload
+        plan = v["plan"]
+        segs = {s["id"]: s for s in db.find("dsegments", {"id": {"$in": [i["segment_id"] for i in plan["items"]]}})}
+        chap = "\n".join(f"{longform.ts(a)} {b}" for a, b in v["chapters"]) if len(v["chapters"]) >= 3 else ""
+        creds, seen = [], set()
+        for it in plan["items"]:
+            s = segs.get(it["segment_id"])
+            if s and s["url"] and (s["login"], s["platform"]) not in seen:
+                seen.add((s["login"], s["platform"]))
+                creds.append(f"{s['channel']}: {self._channel_url(s['login']) if s['source'] == 'live' and s['platform'] == 'twitch' else s['url']}")
+        desc = (f"{plan['description']}\n\n{chap}\n\nFeatured creators (go follow them):\n" + "\n".join(creds)
+                + "\n\n#GTA6 #GTAVI #GrandTheftAuto6")
+        tags, total = [], 0
+        for tg in plan.get("tags", []) + ["GTA 6", "GTA VI", "Grand Theft Auto 6"]:
+            tg = tg.strip().lstrip("#")[:60]
+            if tg and tg not in tags and total + len(tg) + 2 < 480:
+                tags.append(tg)
+                total += len(tg) + 2
+        yt = publisher._yt_client(acc)
+        body = {"snippet": {"title": plan["title"][:100], "description": desc[:4900], "tags": tags, "categoryId": "20",
+                            "defaultLanguage": "en", "defaultAudioLanguage": "en"},
+                "status": {"privacyStatus": acc.get("privacy") or "public", "selfDeclaredMadeForKids": False}}
+        req = yt.videos().insert(part="snippet,status", body=body,
+                                 media_body=MediaFileUpload(v["render_path"], chunksize=16 * 1024 * 1024, resumable=True,
+                                                            mimetype="video/mp4"))
+        resp = None
+        while resp is None:
+            _, resp = req.next_chunk()
+        try:
+            yt.thumbnails().set(videoId=resp["id"], media_body=MediaFileUpload(v["thumb_path"], mimetype="image/jpeg")).execute()
+        except Exception as e:
+            log(f"director: custom thumbnail not set on {acc['name']} (channel may need phone verification): {str(e)[-160:]}", "warn")
+        return resp["id"], f"https://youtu.be/{resp['id']}"
+
+    # ------------------------------------------------------------ cleanup
+    def cleanup(self):
+        """Library footage older than 4 days (unused) and failed scans are deleted."""
+        old = _now() - 96 * 3600
+        for s in db.find("dsegments", {"created_at": {"$lt": old}, "path": {"$ne": None},
+                                       "status": {"$nin": ["used"]}, "used_by": None}, fields=["path", "thumb"]):
+            Path(s["path"]).unlink(missing_ok=True)
+            _upd("dsegments", s["id"], path=None, status="expired")
+
+
+# ---------------------------------------------------------------- panel data
+def panel(director):
+    from .pipeline import media_url
+    segs = db.find("dsegments", {"created_at": {"$gt": _now() - 96 * 3600}}, sort=[("id", -1)], limit=400,
+                   fields=["status", "score", "channel", "platform", "summary", "topics", "thumb", "url", "title",
+                           "category", "error", "used_by", "short_moment_id", "source", "created_at", "views"])
+    for s in segs:
+        s["thumb_url"] = media_url(s["thumb"]) if s.get("thumb") else None
+    vids = db.find("dvideos", {}, sort=[("id", -1)], limit=30)
+    for v in vids:
+        v["video_url"] = media_url(v["render_path"]) if v.get("render_path") and Path(v["render_path"]).exists() else None
+        v["thumb_url"] = media_url(v["thumb_path"]) if v.get("thumb_path") else None
+        v["post_at"] = director.post_time(v["day"]) if v.get("day") else None
+    stats = {}
+    for s in segs:
+        stats[s["status"]] = stats.get(s["status"], 0) + 1
+    return {"on": director.on(), "busy": director.busy, "videos": vids,
+            "links": db.find("dlinks", {}, sort=[("id", -1)], limit=40),
+            "segments": sorted([s for s in segs if s["status"] in ("ready", "used", "new", "analyzing", "cutting")],
+                               key=lambda s: (s["status"] != "ready", -(s.get("score") or 0)))[:150],
+            "rejected": [s for s in segs if s["status"] in ("rejected", "failed")][:40],
+            "stats": stats, "library_ready": len(director.library()),
+            "next_post": director.post_time(datetime.now(timezone.utc).strftime("%Y-%m-%d"))}

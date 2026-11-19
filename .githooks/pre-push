@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Pushing to main = deploying to production.
+#  - blocked if AWS isn't logged in (run `aws login`)
+#  - deploys the changed files to the EC2 server first; if the deploy fails, the push is blocked
+# Other branches push normally. Enable once per clone:  git config core.hooksPath .githooks
+set -euo pipefail
+ROOT=$(git rev-parse --show-toplevel)
+ZERO=0000000000000000000000000000000000000000
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ "$remote_ref" = "refs/heads/main" ] || continue
+  [ "$local_sha" = "$ZERO" ] && { echo "[deploy] refusing to delete main" >&2; exit 1; }
+  if [ "${SKIP_DEPLOY:-0}" = 1 ]; then
+    bash "$ROOT/deploy/deploy.sh" --check      # still needs AWS login, just doesn't deploy
+    echo "[deploy] SKIP_DEPLOY=1: pushing without deploying" >&2
+    continue
+  fi
+  bash "$ROOT/deploy/deploy.sh" "$remote_sha" "$local_sha"
+done

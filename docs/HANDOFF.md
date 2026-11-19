@@ -4,9 +4,11 @@
 A 24/7 tool that watches Twitch and YouTube live streams (target: GTA VI, English + Hindi/Hinglish audience). It detects good moments, has Claude (Bedrock) judge, edit and critique them into vertical shorts, and auto-posts them to YouTube Shorts and Instagram Reels. A web panel manages it.
 
 ## Where it runs
-- **Production:** EC2 `i-0ea5d1d7ccda4c677` (us-east-1, g6.2xlarge, NVIDIA L4, Ubuntu 26.04), public IP `32.200.86.177`. There is no Elastic IP, so a stop/start changes the IP (a reboot is fine).
+- **Production:** EC2 `i-0b882feec603d5e07` (us-east-1b, g6.xlarge, NVIDIA L4, Ubuntu 26.04, driver 595), public IP `54.158.31.168`. There is no Elastic IP, so a stop/start changes the IP (a reboot is fine): then update the Route 53 A record for `autosocial.aayushchouhan.in`.
+- **2026-11-19:** the old server `i-0ea5d1d7ccda4c677` died (terminated, no snapshot) and was rebuilt here from scratch. Queued clips' video files were lost; the publisher now skips clips whose file is missing.
+- **Rebuild:** config files are in `deploy/` (systemd unit, `gpu.conf`, Nginx site). See the memory notes / this file's "Rebuild" steps: apt `nvidia-headless-595-server-open nvidia-utils-595-server ffmpeg nginx certbot python3-certbot-nginx python3-venv`, Deno 2.9.8, `cloudflare-warp` (set `mode proxy` + `proxy port 40000` BEFORE `connect`), venv `pip install "yt-dlp[default]" -r requirements.txt`, copy `.env` + `data/youtube_cookies.txt` + `data/youtube_client_secret.json`, reboot, `certbot --nginx -d autosocial.aayushchouhan.in`.
 - **Panel:** https://autosocial.aayushchouhan.in. Nginx handles HTTPS and proxies to the app on `127.0.0.1:8420`.
-- **Access:** EC2 Instance Connect (`aws ec2-instance-connect send-ssh-public-key ...`, then `ssh ubuntu@IP` within 60 s).
+- **Access:** `ssh -i autosocial.pem ubuntu@54.158.31.168` (key pair `autosocial2`).
 - **App layout:**
   - code: `/home/ubuntu/autosocial/app`
   - virtualenv: `/home/ubuntu/autosocial/venv`
@@ -68,7 +70,12 @@ The old shared keys (`detect_threshold`, `judge_min_confidence`, ...) are only a
 - **Panel:** the "View" page lists waiting clips, with "post to" buttons for any account.
 
 ## How to deploy a change
-1. Locally: `tar --force-local -czf deploy.tgz autosocial/*.py autosocial/static --exclude=.impeccable`
-2. Push the SSH key and copy `deploy.tgz` to `/tmp` on the server.
-3. On the server: `cd ~/autosocial/app && sudo systemctl stop autosocial && tar xzf /tmp/deploy.tgz && sudo systemctl start autosocial`
+Pushing to `main` deploys. `.githooks/pre-push` (enable once per clone: `git config core.hooksPath .githooks`):
+1. Refuses the push if AWS isn't logged in (`aws login`).
+2. Runs `deploy/deploy.sh <old> <new>`: EC2 Instance Connect with your AWS login (no .pem), copies only the
+   changed files under `autosocial/`, `assets/`, `run.py`, `requirements.txt` (pip install if it changed), backs
+   up what it replaces to `~/autosocial/deploy-backups/<time>/`, restarts and waits for the panel to answer.
+3. Refuses if a server file was changed outside git (`FORCE_DEPLOY=1` overrides). If the deploy fails, the push
+   is blocked. `SKIP_DEPLOY=1 git push` pushes without deploying (still needs AWS login).
+`deploy/deploy.sh --check` only tests AWS login + SSH. Other branches push without deploying.
 4. Change settings through the panel or the `/api/settings` endpoint, not directly in the database.

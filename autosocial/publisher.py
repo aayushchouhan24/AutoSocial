@@ -13,6 +13,7 @@ import json
 import shutil
 import time
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import httpx
 
@@ -162,11 +163,34 @@ def refresh_instagram_tokens():
             log(f"Instagram token refresh error: {e}", "warn")
 
 
+def ig_safe(path):
+    """Instagram Reels spec: H.264 high, closed GOP of 2-5 s, <= 60 fps, AAC 48 kHz. Our masters have 8 s
+    keyframe spacing (encoder default), which Instagram sometimes refuses ("ProcessingFailedError").
+    Re-encode on the GPU with a 2 s GOP and no B-frames; CPU fallback."""
+    from .config import FFMPEG
+    from .media import run
+    src = Path(path)
+    out = src.with_name(src.stem + "_ig.mp4")
+    if out.exists() and out.stat().st_mtime >= src.stat().st_mtime:
+        return out
+    tail = ["-pix_fmt", "yuv420p", "-r", "30", "-g", "60", "-keyint_min", "60", "-bf", "0", "-profile:v", "high",
+            "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", str(out)]
+    head = [FFMPEG, "-y", "-hide_banner", "-loglevel", "error", "-i", str(src)]
+    try:
+        run(head + ["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "20", "-b:v", "9M", "-maxrate", "14M",
+                    "-bufsize", "18M", "-forced-idr", "1"] + tail)
+    except Exception:
+        run(head + ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-maxrate", "14M", "-bufsize", "18M",
+                    "-sc_threshold", "0"] + tail)
+    return out
+
+
 def upload_instagram(acc, m):
     cred = json.loads(acc["credentials"])
     token, host, ig_id = cred["token"], cred.get("host", "graph.facebook.com"), acc["external_id"]
     base = f"https://{host}/{IG_VER}"
-    data = open(m["render_path"], "rb").read()
+    safe = ig_safe(m["render_path"])
+    data = safe.read_bytes()
     with httpx.Client(timeout=120) as c:
         r = c.post(f"{base}/{ig_id}/media", data={"media_type": "REELS", "upload_type": "resumable",
                                                   "caption": caption_text(m), "share_to_feed": "true",
@@ -194,6 +218,8 @@ def upload_instagram(acc, m):
             raise RuntimeError(f"publish failed: {r.text[:300]}")
         mid = r.json()["id"]
         link = c.get(f"{base}/{mid}", params={"fields": "permalink", "access_token": token}).json().get("permalink")
+    if safe != Path(m["render_path"]):
+        safe.unlink(missing_ok=True)
     return mid, link or f"instagram media {mid}"
 
 
@@ -246,7 +272,10 @@ def pool(acc_id=None, cfg=None):
     cutoff = time.time() - float(cfg["max_clip_age_hours"]) * 3600
     rows = db.find("moments", {"status": {"$in": ["approved", "scheduled", "posted"]}, "render_path": {"$ne": None},
                                "created_at": {"$gt": cutoff}},
-                   fields=["channel", "title", "thumb_path", "virality", "judge", "created_at", "updated_at", "status"])
+                   fields=["channel", "title", "thumb_path", "virality", "judge", "created_at", "updated_at", "status",
+                           "render_path"])
+    # a clip whose video is gone (deleted, or lost with a server) can never post: skip it, or it eats every slot
+    rows = [r for r in rows if Path(r["render_path"]).exists()]
     if acc_id is not None:
         acc = db.find_one("accounts", {"id": acc_id}) or {}
         if acc.get("platform") == "export":
@@ -270,6 +299,29 @@ def pool(acc_id=None, cfg=None):
     for r in rows:
         r["rank"] = round(clip_score(r), 1)
     return sorted(rows, key=lambda r: (-r["rank"], -r["created_at"]))
+
+
+def is_upload_limit(e):
+    s = str(e)
+    return "uploadLimitExceeded" in s or "exceeded the number of videos" in s
+
+
+def has_room(acc, cfg, now):
+    """YouTube caps uploads per channel per day (new channels: about 5-9). After a channel hits it, the cap
+    is remembered for 1 day: shorts stop one short of it (one upload stays free for the Director's long
+    video), and nothing posts for 3 h after a limit error. Then the cap is re-learned, so it rises as soon as
+    YouTube raises the channel's limit (phone verification at youtube.com/verify raises it)."""
+    if acc["platform"] != "youtube":
+        return True
+    if (acc.get("paused_until") or 0) > now:
+        return False
+    cap = acc.get("daily_cap")
+    if not cap or now - (acc.get("daily_cap_at") or 0) > 86400:
+        return True
+    keep = 1 if cfg.get("dir_enabled", True) else 0
+    done = db.count("posts", {"account_id": acc["id"], "status": {"$in": ["posted", "posting", "scheduled"]},
+                              "created_at": {"$gt": now - 86400}})
+    return done < max(1, cap - keep)
 
 
 def due_slot(acc, now):
@@ -398,7 +450,7 @@ class Scheduler:
                     queue_post(m["id"], a)
                 continue
             t = due_slot(a, now)
-            if t is None:
+            if t is None or not has_room(a, cfg, now):
                 continue
             best = pool(a["id"], cfg)
             if best:
@@ -420,13 +472,27 @@ class Scheduler:
         db.update("posts", {"id": post_id}, status="posting")
         publish("posts", None)
         try:
-            ext_id, url = UPLOADERS[acc["platform"]](acc, m)
+            try:
+                ext_id, url = UPLOADERS[acc["platform"]](acc, m)
+            except Exception as e:
+                # Instagram sometimes fails to process a perfectly valid file; a second upload usually works
+                if acc["platform"] != "instagram" or "rocessing" not in str(e):
+                    raise
+                log(f"post #{m['id']} to Instagram: processing failed, uploading once more in 60 s", "warn")
+                time.sleep(60)
+                ext_id, url = UPLOADERS[acc["platform"]](acc, m)
             db.update("posts", {"id": post_id}, status="posted", external_id=ext_id, url=url,
                       posted_at=time.time(), error=None)
             log(f"posted #{m['id']} to {acc['platform']} ({acc['name']}): {url}")
         except Exception as e:
             db.update("posts", {"id": post_id}, status="failed", error=str(e)[-800:])
             log(f"post #{m['id']} to {acc['platform']} ({acc['name']}) failed: {e}", "error")
+            if acc["platform"] == "youtube" and is_upload_limit(e):
+                n = db.count("posts", {"account_id": acc["id"], "status": "posted", "posted_at": {"$gt": time.time() - 86400}})
+                db.update("accounts", {"id": acc["id"]}, daily_cap=max(1, n), daily_cap_at=time.time(),
+                          paused_until=time.time() + 3 * 3600)
+                log(f"{acc['name']}: YouTube daily upload limit reached after {n} uploads in 24 h. Shorts pause 3 h, "
+                    f"then post at most {max(1, n) - 1} a day (1 kept free for the Director's long video)", "warn")
         left = db.count("posts", {"moment_id": m["id"], "status": {"$in": ["scheduled", "posting"]}})
         if not left and db.count("posts", {"moment_id": m["id"], "status": "posted"}):
             db.update_moment(m["id"], status="posted")

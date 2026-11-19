@@ -1,0 +1,19 @@
+[Unit]
+Description=AutoSocial (recorders, AI pipeline, scheduler, panel)
+After=network-online.target warp-svc.service
+Wants=network-online.target
+
+[Service]
+User=ubuntu
+WorkingDirectory=/home/ubuntu/autosocial/app
+Environment=PYTHONUNBUFFERED=1
+Environment=PATH=/home/ubuntu/autosocial/venv/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/home/ubuntu/autosocial/venv/bin/python run.py
+Restart=always
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=20
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

@@ -159,4 +159,15 @@ DEFAULT_SETTINGS = {
     # --- analysis
     "dead_air_cut": True,            # auto-remove silent, static gaps inside a clip
     "dead_air_min_sec": 1.4,
+    # --- Director: one long video per YouTube channel per day + extra Shorts, from past streams/gameplay
+    "dir_enabled": True,
+    "dir_post_time": "14:30",        # UTC (= 20:00 IST); planned 5 h before
+    "dir_video_minutes": 10,         # target length of the long videos
+    "dir_min_segment_score": 45,     # library moments below this are dropped
+    "dir_min_video_score": 55,       # critic's predicted score a long video needs to be made
+    "dir_twitch_min_views": 1500,    # Twitch clips need this many views (your watched channels: any)
+    "dir_youtube_scans_per_day": 8,  # past streams/VODs/gameplay videos watched (transcribed + scouted) per day
+    "dir_voice": "Matthew",          # AWS Polly voice for the narration
+    "dir_make_shorts": True,         # strong standalone moments also become Shorts
+    "dir_short_min_score": 62,
 }

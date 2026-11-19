@@ -57,6 +57,18 @@ def frame(src, t, out, width=640):
     return out
 
 
+def tiny_frames(src, fps=4):
+    """64x36 grayscale frames at `fps` as raw bytes. Decodes on the GPU when it can (about 10x less CPU)."""
+    tail = ["-an", "-f", "rawvideo", "pipe:1"]
+    try:
+        return run([FFMPEG, "-hide_banner", "-loglevel", "error", "-hwaccel", "cuda", "-hwaccel_output_format", "cuda",
+                    "-i", str(src), "-vf", f"fps={fps},scale_cuda=64:36,hwdownload,format=nv12,format=gray"] + tail)
+    except Exception:
+        pass                                          # no GPU / odd file: same frames on the CPU
+    return run([FFMPEG, "-hide_banner", "-loglevel", "error", "-i", str(src), "-vf",
+                f"fps={fps},scale=64:36,format=gray"] + tail)
+
+
 def timeline(src, words, chat_lines, clip_start_ts):
     """Per-second analysis of a raw clip: loudness, motion, scene cuts, speech and chat.
     Used by the judge/editor to trim and by the renderer to remove dead air."""
@@ -69,7 +81,10 @@ def timeline(src, words, chat_lines, clip_start_ts):
     # audio loudness per second
     loud = [-90.0] * n
     if info["audio"]:
-        pcm = run([FFMPEG, "-hide_banner", "-loglevel", "error", "-i", str(src), "-vn", "-ac", "1", "-ar", "8000",
+        # aresample fills the audio timestamp holes at buffer-segment seams, so second s of the samples is
+        # second s of the clip (plain decoding drifts ~0.7%, like Whisper did before transcribe.audio_clock)
+        pcm = run([FFMPEG, "-hide_banner", "-loglevel", "error", "-i", str(src), "-vn",
+                   "-af", "aresample=async=1:min_hard_comp=0.01:first_pts=0", "-ac", "1", "-ar", "8000",
                    "-f", "s16le", "pipe:1"])
         a = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
         for s in range(n):
@@ -77,8 +92,7 @@ def timeline(src, words, chat_lines, clip_start_ts):
             if len(seg):
                 loud[s] = round(float(20 * np.log10(np.sqrt(np.mean(seg * seg)) + 1e-9)), 1)
     # motion + scene cuts from tiny grayscale frames at 4 fps
-    raw = run([FFMPEG, "-hide_banner", "-loglevel", "error", "-i", str(src), "-an", "-vf",
-               "fps=4,scale=64:36,format=gray", "-f", "rawvideo", "pipe:1"])
+    raw = tiny_frames(src)
     fr = np.frombuffer(raw, dtype=np.uint8).reshape(-1, 36, 64).astype(np.int16)
     diffs = np.abs(np.diff(fr, axis=0)).mean(axis=(1, 2)) if len(fr) > 1 else np.zeros(0)
     motion, cuts = [0.0] * n, [False] * n
