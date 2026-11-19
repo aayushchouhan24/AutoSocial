@@ -351,7 +351,7 @@ export const World: React.FC<{ cam?: [number, number, number, number][]; look?: 
   time?: string; timeKeys?: [number, string][]; sky?: string; fog?: boolean; fogDensity?: number; fogKeys?: [number, number][];
   fogColor?: string; fov?: number; children?: React.ReactNode }> =
   ({ cam = [[0, 18, 12, 18]], look = [0, 1, 0], lookKeys, time = "day", timeKeys, sky, fog = true, fogDensity, fogKeys, fogColor, fov = 45, children }) => {
-    const { width, height } = useVideoConfig();
+    const { width, height, durationInFrames, fps } = useVideoConfig();
     const t = useT();
     const pos = keyed(t, cam) as V3;
     const tgt = (lookKeys ? keyed(t, lookKeys) : look) as V3;
@@ -372,7 +372,8 @@ export const World: React.FC<{ cam?: [number, number, number, number][]; look?: 
         : `linear-gradient(180deg, ${shade(bg, -0.08)} 0%, ${bg} 55%, ${L.fog} 100%)` }}>
         {dark && <Stars />}
         <ThreeCanvas width={width} height={height} camera={{ fov, position: pos, near: 0.1, far: 400 }} shadows="percentage" gl={{ alpha: true, antialias: true }}>
-          <Cam pos={pos} look={tgt} fov={fov} />
+          <Cam pos={pos} look={tgt} fov={fov} secs={durationInFrames / fps}
+            at={(s: number) => [keyed(s, cam) as V3, (lookKeys ? keyed(s, lookKeys) : look) as V3]} />
           {fog && <FogCtl color={fogColor ?? L.fog} density={fogKeys ? keyed(t, fogKeys as unknown as [number, ...number[]][])[0] : fogDensity}
             dist={Math.hypot(pos[0] - tgt[0], pos[1] - tgt[1], pos[2] - tgt[2])} />}
           <ambientLight intensity={L.amb} color={L.ambC} />
@@ -395,31 +396,54 @@ const FogCtl: React.FC<{ color: string; density?: number; dist?: number }> = ({ 
 // the camera moves in front of it, so a shot can never end up inside or behind scenery. Characters (userData.actor)
 // and see-through things (glows, fire, glass) never push the camera.
 const _ray = new THREE.Raycaster();
+const isActor = (o: THREE.Object3D) => { for (let p: THREE.Object3D | null = o; p; p = p.parent) if (p.userData?.actor) return true; return false; };
 const solid = (o: THREE.Object3D) => {
   const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
-  if (!(o as THREE.Mesh).isMesh || !m || (Array.isArray(m) ? m[0] : m).transparent || (o as THREE.Mesh).material instanceof THREE.MeshBasicMaterial) return false;
-  for (let p: THREE.Object3D | null = o; p; p = p.parent) if (p.userData?.actor) return false;
-  return true;
+  return !!(o as THREE.Mesh).isMesh && !!m && !(Array.isArray(m) ? m[0] : m).transparent && !((o as THREE.Mesh).material instanceof THREE.MeshBasicMaterial);
 };
-export const clearShot = (scene: THREE.Object3D, pos: V3, look: V3): V3 => {
-  const tgt = new THREE.Vector3(...look), dir = new THREE.Vector3(...pos).sub(tgt);
-  const dist = dir.length();
-  if (dist < 2) return pos;
-  dir.normalize();
-  scene.updateMatrixWorld();
+// first thing blocking the line from the subject (tgt) out to distance `dist` along `dir`, or null. Scenery always
+// blocks; a character blocks only in the middle (not the subject itself, not a foreground shoulder by the camera)
+const blocked = (scene: THREE.Object3D, tgt: THREE.Vector3, dir: THREE.Vector3, dist: number) => {
   _ray.set(tgt.clone().addScaledVector(dir, 1), dir);
   _ray.near = 0;
   _ray.far = dist - 1;
-  const hit = _ray.intersectObjects(scene.children, true).find(h => solid(h.object));
-  if (!hit) return pos;
-  const d = Math.max(1.4, 1 + hit.distance - 0.5);
-  return tgt.addScaledVector(dir, d).toArray() as V3;
+  return _ray.intersectObjects(scene.children, true).find(h => solid(h.object) &&
+    (!isActor(h.object) || (h.distance + 1 > 2.5 && dist - (h.distance + 1) > 3))) ?? null;
 };
-const Cam: React.FC<{ pos: V3; look: V3; fov: number }> = ({ pos, look, fov }) => {
+// the camera direction raised by `deg` (like a crane: same distance and framing, higher up)
+const raised = (dir: THREE.Vector3, deg: number) => {
+  const side = new THREE.Vector3().crossVectors(dir, new THREE.Vector3(0, 1, 0));
+  if (!deg || side.lengthSq() < 1e-6) return dir.clone();
+  const d = dir.clone().applyAxisAngle(side.normalize(), (deg * Math.PI) / 180);
+  return d.y > 0.95 ? dir.clone() : d;
+};
+/** how far (0-50 degrees) the camera must rise to see the subject past scenery; 50 when rising doesn't help */
+export const liftNeeded = (scene: THREE.Object3D, pos: V3, look: V3) => {
+  const tgt = new THREE.Vector3(...look), dir = new THREE.Vector3(...pos).sub(tgt);
+  const dist = dir.length();
+  if (dist < 2) return 0;
+  dir.normalize();
+  for (let deg = 0; deg <= 50; deg += 10) if (!blocked(scene, tgt, raised(dir, deg), dist)) return deg;
+  return 50;
+};
+/** camera position for this frame: raised by `lift` degrees; if something still blocks, just in front of it */
+export const clearShot = (scene: THREE.Object3D, pos: V3, look: V3, lift = 0): V3 => {
+  const tgt = new THREE.Vector3(...look), dir0 = new THREE.Vector3(...pos).sub(tgt);
+  const dist = dir0.length();
+  if (dist < 2) return pos;
+  const dir = raised(dir0.normalize(), lift);
+  const hit = blocked(scene, tgt, dir, dist);
+  return tgt.addScaledVector(dir, hit ? Math.max(1.4, hit.distance + 0.5) : dist).toArray() as V3;
+};
+const Cam: React.FC<{ pos: V3; look: V3; fov: number; at: (t: number) => [V3, V3]; secs: number }> = ({ pos, look, fov, at, secs }) => {
   const camera = useThree(s => s.camera) as THREE.PerspectiveCamera;
   const scene = useThree(s => s.scene);
   const place = () => {
-    camera.position.set(...clearShot(scene, pos, look));
+    scene.updateMatrixWorld();
+    // one lift for the whole shot (the most any moment of it needs), so the camera never jumps between frames
+    let lift = 0;
+    for (let i = 0; i <= 6 && lift < 50; i++) lift = Math.max(lift, liftNeeded(scene, ...at((secs * i) / 6)));
+    camera.position.set(...clearShot(scene, pos, look, lift));
     camera.fov = fov;
     camera.updateProjectionMatrix();
     camera.lookAt(...look);

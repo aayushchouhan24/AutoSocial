@@ -186,6 +186,11 @@ def check(code: str):
         raise ValueError(f"{bad.group(0)!r} is not allowed in a scene")
     if "export default" not in code:
         raise ValueError("the scene must `export default` a component")
+    for m in re.finditer(r"import\s*\{([^}]*)\}\s*from\s*['\"]\.\./\.\./kit['\"]", code):   # a missing name renders as
+        names = [n.split(" as ")[0].strip() for n in m.group(1).split(",") if n.strip()]   # undefined: React error #130
+        missing = [n for n in names if n not in kit_names()]
+        if missing:
+            raise ValueError(f"not in the kit: {', '.join(missing)}. Use only kit parts from the docs (or draw it yourself)")
     for blk in re.findall(r"<World\b.*?</World>", code, re.S):     # HTML inside the 3D canvas crashes the render (R3F)
         m = _HTML_IN_3D.search(blk)
         if m:
@@ -194,6 +199,20 @@ def check(code: str):
 
 
 _HTML_IN_3D = re.compile(r"<(div|span|p|h[1-6]|img|svg|AbsoluteFill|Caption|Title|Bubble|Sky|Stickman|Kid|Sequence(?![^>]*layout=\"none\"))\b")
+
+
+_KIT: set = set()
+
+
+def kit_names() -> set:
+    """Every name the kit exports (read once from motion/src/kit)."""
+    if not _KIT:
+        for f in (MOTION_DIR / "src" / "kit").glob("*.tsx"):
+            t = f.read_text(encoding="utf8")
+            _KIT.update(re.findall(r"^export\s+(?:const|function|class|type|interface)\s+(\w+)", t, re.M))
+            for grp in re.findall(r"^export\s*\{([^}]*)\}", t, re.M):
+                _KIT.update(n.split(" as ")[-1].strip() for n in grp.split(",") if n.strip())
+    return _KIT
 
 
 def is_3d(code: str) -> bool:

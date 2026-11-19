@@ -50,6 +50,13 @@ def test_world_html():
         except ValueError:
             continue
         raise AssertionError(f"not blocked: {bad}")
+    try:
+        check(W3D.replace("World, Avatar", "World, Avatar, Dragon").replace("{X}", "").replace("<Y/>", ""))
+        raise AssertionError("missing kit name not caught")
+    except ValueError as e:
+        assert "Dragon" in str(e)
+    for look in scenes.STYLES:                       # every style's stand-in card passes its own checks
+        check(_card_code({"scene": "x", "vo": (0, 1), "card": "Hi"}, look))
     assert is_3d(W3D) and not is_3d(OK) and not is_3d(_card_code({"scene": "x", "vo": (0, 1)}, "stickman"))
 
 
