@@ -437,9 +437,9 @@ class QAReport(BaseModel):
 QA = """You are the final quality check of a GTA 6 YouTube channel before a long video is published. You see
 frames sampled through the FINISHED video (timestamp under each) and audio measurements. Check:
 - nudity or sexual content (YouTube age-restriction): blocker, remove that moment
-- unblurred Twitch/YouTube chat, alerts, donation or goal widgets, social handles: blocker, remove that moment
-  (NOT a problem: our own small credit label bottom-right like "twitch.tv/name" or "YouTube: name", our
-  lower-thirds and title cards, the streamer's facecam, game HUD and game subtitles)
+- NOT a problem (never flag): the streamer's chat, alerts, donation or goal widgets, social handles and other
+  stream overlays (they stay on purpose), our credit label, lower-thirds and title cards, the facecam, game HUD
+  and game subtitles
 - black, frozen, corrupted, letterboxed or very low quality frames; menus, loading screens, desktop: blocker
 - text that is cut off, overlaps other text, covers faces or the action, or is too big: minor (blocker if bad)
 - a moment that doesn't look like GTA 6 gameplay, or that is visually identical to another moment: blocker
@@ -1350,7 +1350,7 @@ class Director:
             o = r.parsed_output.model_dump()
             ok = lambda b: 0 <= b["x"] < 1 and 0 <= b["y"] < 1 and 0.02 < b["w"] <= 1 and 0.02 < b["h"] <= 1
             return {"face": o["facecam"] if o["has_facecam"] and ok(o["facecam"]) else None,
-                    "blur": [b for b in o["stream_overlays"] if ok(b) and b["w"] * b["h"] < 0.25][:6]}
+                    "blur": []}                  # stream overlays are kept, not blurred
         except Exception as e:
             log(f"director: overlay finder failed: {e}", "warn")
             return {"face": None, "blur": []}
@@ -1406,6 +1406,7 @@ class Director:
         fc_box = s.get("facecam") or {}
         if fc_box.get("w"):                  # the face detector's webcam box is tighter than the AI's
             ov["face"] = {k: fc_box[k] for k in ("x", "y", "w", "h")}
+        ov["blur"] = []                      # chat and stream overlays stay as they are: never blurred
         fx["overlays"] = ov
         # "face" moments: the facecam pops out bigger (the signature move); "center": a rare punch-in
         fx["pip"] = [(z["t"] - a, z["t"] - a + max(1.5, min(3.5, z["dur"] + 0.8)))
@@ -1502,7 +1503,7 @@ class Director:
             mont = Path(tseg["path"])
             mood = ((plan.get("edit") or {}).get("cold_open_music") or "hype")
             hfx = self._fx({"mode": "voiceover"}, {"music": mood, "captions": False}, tseg, ta, tb, work, 0, mstate) \
-                if mood != "none" else {"overlays": tseg.get("overlays") or {}}     # chat blurred here too
+                if mood != "none" else {"overlays": {**(tseg.get("overlays") or {}), "blur": []}}
             hfx["nofade"] = True
             hfx["who"] = tseg.get("channel")
             if "mg_title.mov" in mo:
