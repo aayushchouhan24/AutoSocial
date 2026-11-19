@@ -23,6 +23,7 @@ FUNCS = {                  # job kind -> "module:function"
     "motion": "autosocial.longform:_motion_batch_here",
 }
 _alive = {"at": 0.0, "name": None}
+JOBS = os.getenv("JOB_PREFIX", "jobs").strip("/")     # S3 folder for job files (tests use their own)
 # Remotion work (Editor scenes, Director motion graphics) is fastest on the main server's GPU, so it stays there
 # unless OFFLOAD_REMOTION=1; shorts rendering (CPU filters) always goes to a live worker.
 REMOTION_OFF = os.getenv("OFFLOAD_REMOTION", "0") == "1"
@@ -73,7 +74,7 @@ def _get(key: str, path: Path):
 
 def _drop(jid):
     try:
-        objs = [{"Key": o["Key"]} for o in storage._s3().list_objects_v2(Bucket=storage.BUCKET, Prefix=f"jobs/{jid}/").get("Contents", [])]
+        objs = [{"Key": o["Key"]} for o in storage._s3().list_objects_v2(Bucket=storage.BUCKET, Prefix=f"{JOBS}/{jid}/").get("Contents", [])]
         if objs:
             storage._s3().delete_objects(Bucket=storage.BUCKET, Delete={"Objects": objs})
     except Exception:
@@ -92,7 +93,7 @@ def run(kind, args, kwargs, inputs, outputs, local, progress=None, timeout=3 * 3
         for p in inputs:
             p = Path(p)
             for f in ([x for x in p.rglob("*") if x.is_file()] if p.is_dir() else [p] if p.is_file() else []):
-                k = f"jobs/{jid}/in/{len(files)}"
+                k = f"{JOBS}/{jid}/in/{len(files)}"
                 _put(f, k)
                 files.append([str(f), k])
         db.col("rjobs").insert_one({"_id": jid, "id": jid, "kind": kind, "args": enc(list(args)), "kwargs": enc(kwargs),
@@ -186,13 +187,13 @@ def work_forever(slots=None):
             for i, o in enumerate(j["outputs"]):
                 p = Path(o)
                 if p.is_file():
-                    k = f"jobs/{jid}/out/{i}"
+                    k = f"{JOBS}/{jid}/out/{i}"
                     _put(p, k)
                     made.append([str(p), k])
             # also send back files the function returned (e.g. a thumbnail) that weren't listed
             for v in _paths(result):
                 if v.is_file() and str(v) not in {m[0] for m in made}:
-                    k = f"jobs/{jid}/out/r{len(made)}"
+                    k = f"{JOBS}/{jid}/out/r{len(made)}"
                     _put(v, k)
                     made.append([str(v), k])
             db.col("rjobs").update_one({"_id": jid}, {"$set": {"status": "done", "result": enc(result), "made": made, "done_at": time.time()}})

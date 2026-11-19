@@ -12,6 +12,7 @@ import pymongo
 
 os.environ["MONGO_URI"] = "mongodb://localhost/autosocial_test"
 os.environ.setdefault("S3_BUCKET", "autosocial-media-329599656829")
+os.environ["JOB_PREFIX"] = "test-jobs"          # never touch the live servers' job files
 pymongo.MongoClient = mongomock.MongoClient
 
 from autosocial import db, offload, storage  # noqa: E402
@@ -46,7 +47,7 @@ def test_offload():
     src.write_text("hello")
     out = offload.run("shout", (src, dst), {"n": 3}, [src], [dst], lambda: (_ for _ in ()).throw(AssertionError("ran locally")))
     assert out[1] == "ok" and dst.read_text() == "HELLOHELLOHELLO", dst.read_text()
-    assert not storage._s3().list_objects_v2(Bucket=storage.BUCKET, Prefix="jobs/").get("KeyCount"), "job files left in S3"
+    assert not storage._s3().list_objects_v2(Bucket=storage.BUCKET, Prefix="test-jobs/").get("KeyCount"), "job files left in S3"
 
 
 if __name__ == "__main__":
