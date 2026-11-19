@@ -24,9 +24,11 @@ STYLES = {
     "stickman": ("Stickman explainer", "Classic stick-figure animation: <Stickman> characters acting out the story on a light flat "
                  "background (cream, white or pastel), a <Ground> line, <Bubble> speech bubbles, simple props drawn as SVG "
                  "shapes. Funny, expressive poses; change pose every 1-2 s. Thick black lines, one accent color."),
-    "minecraft": ("Minecraft-style voxel", "Blocky voxel world in 3D: <World> with <Terrain>, <Tree>, <Block> builds and <Blocky> "
-                  "characters (skin steve/zombie). Bright sky, sweeping camera moves between 2-3 keyframes, build things block "
-                  "by block by showing more blocks over time."),
+    "minecraft": ("Minecraft-style voxel", "Minecraft-like 3D made from the voxel kit: textured blocks, <Village>/<House> towns "
+                  "with glowing windows, <Blocky> players and villagers (skin villager/farmer/smith, shadow for a mysterious "
+                  "figure), <Room> for basements and caves with <Torch>es, <ArmorStand>s, <Stairs>, <Smoke> from chimneys. "
+                  "Cinematic: low fov (35-45), slow orbit() or dolly camera moves, time of day for mood (golden/sunset/dusk/night/"
+                  "cave, timeKeys to change it), <Grade> warm or cold, <Vignette>, compose every frame like a film shot."),
     "roblox": ("Roblox-style blocky", "Roblox-like blocky 3D: <World> with flat colored platforms made of <Block> (type can be any "
                "CSS color), obby/parkour courses, bright saturated colors, <Blocky skin=\"noob\"> characters doing jump/dance."),
     "cartoon": ("Flat cartoon", "Flat vector cartoon: bold shapes drawn with SVG/divs, rounded characters (circles, rounded rects) "
@@ -54,7 +56,7 @@ KIT_DOC = """KIT API (import from "../../kit"; units: px for 2D, grid blocks for
 - <Camera zoom={[1, 1.08]} x={[0, -40]} y={[0, 0]}>children</Camera>: slow zoom/drift over the whole scene.
 - <Shake a b amp/>-wrapper: <Shake a={1.2} b={1.6}>children</Shake>. <Flash at color/>. <Vignette strength/>. <Film bars grain/>.
 - <Title text sub at color accent size y font/>: big word-by-word title, last word in the accent color.
-- <Caption text start end color accent y per/>: karaoke captions of the narration (spread over start..end).
+- <Caption text start end variant="subtitle|karaoke" color accent y per/>: captions of the narration (spread over start..end).
 - <Bubble text x y at width dark/>: speech bubble pointing down at (x, y).
 - <Bars data={[{label, value, color}]} at max unit/>: animated bar chart.
 - <Still src="img0.jpg" from={{s:1.05,x:0,y:0}} to={{s:1.18,x:-30,y:-10}} fit/>: AI image with a camera move (full frame).
@@ -65,11 +67,27 @@ KIT_DOC = """KIT API (import from "../../kit"; units: px for 2D, grid blocks for
   mood: happy sad angry shock neutral. accessory: none cap tie cape glasses. scale 1 = about 300 px tall.
   talkFrom/talkTo: seconds its mouth moves.
 - <Ground y color width/>: floor line for stickmen.
-- 3D: <World cam={[[t, x, y, z], ...]} look={[x, y, z]} sky fog>...3D children...</World> (camera moves between keyframes).
-  Inside World only: <Terrain size seed height water snow/>, groundAt(x, z, seed, height) = y to stand on,
-  <Block p={[x, y, z]} type="grass|dirt|stone|sand|water|wood|leaves|plank|brick|snow|lava|gold|diamond|obsidian|glass|tnt|coal|iron|#hex" glow/>,
-  <Tree p={[x, y, z]} h/>, <Blocky path={[[t, x, z], ...]} y skin="steve|noob|zombie|robot" action="none|wave|jump|mine|dance"
-  actionFrom scale hat/> (y = groundAt(...) - 0.5). Raw three.js JSX (<mesh>, <boxGeometry>, <meshStandardMaterial>...) also works.
+- 3D (voxel, Minecraft/Roblox-like; 1 unit = 1 block, y up, ground top at y = 0, a block at y = 0.5 sits on it):
+  <World cam={[[t, x, y, z], ...]} look={[x, y, z]} lookKeys={[[t, x, y, z], ...]} time="day|golden|sunset|dusk|night|cave"
+    timeKeys={[[0, "sunset"], [5, "night"]]} fov={40}>...3D children...</World>. orbit(center, radius, height, fromDeg, toDeg, t0, t1)
+    returns cam keyframes circling a point. KEEP THE CAMERA OUTSIDE BUILDINGS and at least 6 blocks from what it looks at,
+    unless the shot is inside a <Room>. Put <Grade from="warm" to="cold"/>, <Vignette/>, captions AFTER the World (2D overlays).
+    NEVER put HTML (div, span, text, Caption, Title) inside <World>: only 3D kit parts and three.js elements go there.
+    Keep scenes bright enough to read: in night/cave scenes add <Torch>, lit windows or a <pointLight> near the subject.
+  Inside World only:
+  <Village houses={8} spacing={8} seed lightsOff={[startSec, everySec]} lit/>: flat grass, gravel road along x at z=0, houses in
+    two rows (north row front at z=-4, south row at z=3..8), trees, lamp posts; lightsOff turns windows off one by one.
+  <House p={[x, 0.5, z]} w h d wall="plank|cobble|brick" roof="brick|plank|cobble|log" lit lightsOffAt chimney rot/>: one cottage,
+    p = front-left corner, door faces +z. <Flat size type/> grass floor; <Path from={[x, z]} to={[x, z]} width/> gravel road.
+  <Terrain size seed height water snow/> hills; groundAt(x, z, seed, height) = y to stand on.
+  <Block p={[x, y, z]} type="grass|dirt|stone|cobble|plank|log|leaves|glass|brick|sand|gravel|snow|water|lava|obsidian|gold|diamond|
+    iron|coal|wool|hay|farmland|crops|window_lit|window_dark|door|#hex"/>, <Tree p h/>, <LampPost p lit/>, <Torch p lit/>,
+  <ArmorStand p armor="iron|gold|diamond|leather|none" rot/>, <Room p w d h floor wall ceiling/> (hollow, for basements/caves:
+    put the camera INSIDE it), <Stairs p n down type width/>, <Smoke p/> (chimney smoke).
+  <Blocky path={[[t, x, z], ...]} y={0.5} skin="steve|noob|zombie|robot|villager|farmer|smith|shadow" action="none|wave|jump|mine|
+    dance|hammer|cross" actionFrom face scale hat/>: walks along the path; villagers have robes and big noses; "shadow" is a black
+    figure with red eyes. Raw three.js JSX (<mesh>, <boxGeometry>, <meshStandardMaterial>, <pointLight>) also works.
+- <Grade from="warm|cold|none" to="warm|cold|none" strength/>: colour grade (over 2D or 3D). <Fade out dur/>: fade to/from black.
 - <Card title text bg/>: a plain title card.
 From "remotion" you may use AbsoluteFill, Sequence, Img, staticFile, interpolate, spring, random, useCurrentFrame, useVideoConfig."""
 
@@ -81,8 +99,10 @@ Output only the file content. Rules:
 - The frame is {W}x{H} at 30 fps and the scene lasts {SECONDS} s; use the whole frame, keep text inside the middle 90%
   (for vertical video keep text away from the bottom 15% too). Text must be large and readable on a phone.
 - Animate everything: something must move at all times; big moments get a pop, flash or shake. No static slides.
-- If there is narration, show it with <Caption text=... start={VO_START} end={VO_END} /> unless the style says otherwise,
-  and time the action to it.
+- If there is narration, show it as captions timed {VO_START}-{VO_END} in the style the user's guidelines ask for:
+  <Caption variant="subtitle" .../> (small white film subtitles) for cinematic, story, documentary or "minimal" text;
+  <Caption variant="karaoke" .../> (big word-by-word) only for hype/shorts styles; no captions if they say so. Time the action
+  to the narration.
 - Use the kit (documented below) as building blocks; add your own SVG/divs/three.js for anything else.
 - Images: only the user's files listed under IMAGES (use them where they fit), via <Still src="..."/> or
   <Img src={staticFile("...")}/>. Never invent image files: draw everything else with SVG, divs or three.js.
@@ -91,6 +111,39 @@ Output only the file content. Rules:
 
 class SceneCode(BaseModel):
     code: str
+
+
+class SceneCheck(BaseModel):
+    ok: bool
+    problems: str
+
+
+LOOK_CHECK = """You check one rendered scene of a video, from three frames (start, middle, end), against what it was
+supposed to show. Fail it (ok=false) only for real problems a viewer would notice:
+- the camera is inside or pressed against a wall/block/object, so most of the frame is one flat surface or colour
+- the frame is mostly empty, black or washed out, or the subject is tiny/off-screen
+- the main thing the brief asks for is not visible at all
+- text is cut off, overlapping or unreadable; something looks visibly broken
+Style choices are fine. If it fails, write `problems` as concrete instructions for the code author: what is wrong in
+which frame and how to fix it (e.g. "camera at z=3 is inside the house: move it to z=20, y=8, look at the door")."""
+
+
+def check_look(shot, video: Path, cfg):
+    """Claude looks at 3 frames of a rendered scene; returns (ok, problems). Errors count as ok (never block)."""
+    from .judge import _img
+    from .media import frame, probe
+    try:
+        dur = probe(video)["duration"]
+        frames = [frame(video, dur * k, video.with_name(f"{video.stem}_qa{n}.jpg"), 768) for n, k in enumerate((0.15, 0.55, 0.9))]
+        text = (f"SCENE BRIEF: {shot['scene']}\nON-SCREEN TEXT: {shot.get('card') or '(any)'}\n"
+                f"NARRATION (captions): {shot.get('narration') or '(none)'}")
+        r = ask(LOOK_CHECK, [_img(Path(f)) for f in frames] + [{"type": "text", "text": text}], SceneCheck, cfg).parsed_output
+        for f in frames:
+            Path(f).unlink(missing_ok=True)
+        return r.ok, r.problems
+    except Exception as e:
+        log(f"editor: scene look-check skipped: {str(e)[:150]}", "warn")
+        return True, ""
 
 
 _ALLOWED = {"react", "remotion", "../../kit", "@remotion/three", "@react-three/fiber", "three"}
@@ -212,9 +265,9 @@ def render(shots, look, ctx, size, work: Path, cfg, progress=lambda m: None):
                 break
             for i in todo:
                 if rnd == 2 or fallback.get(i):
-                    codes[i] = _card_code(shots[i])
+                    codes[i] = _card_code(shots[i], look)
                 (job_dir / f"S{i}.tsx").write_text(codes[i], encoding="utf8")
-            progress(["Rendering the scenes", "Fixing scenes that failed", "Rendering title cards"][rnd])
+            progress(["Rendering the scenes", "Fixing scenes that failed", "Rendering simple versions of failed scenes"][rnd])
             res = _node_render(job_dir, public, size, [shots[i] for i in todo], work, progress)
             errs = {f["id"]: f["error"] for f in res.get("failed", [])}
             if errs:
@@ -222,6 +275,19 @@ def render(shots, look, ctx, size, work: Path, cfg, progress=lambda m: None):
             for k, e in errs.items():
                 if e.startswith("stopped:"):              # too slow, not broken: a title card, no repair round
                     fallback[int(k[1:])] = True
+            if rnd in (0, 1):                              # look at what rendered; redo (or replace) scenes that look wrong
+                done = [int(k[1:]) for k in res.get("done", [])]
+                progress("Checking how the scenes look")
+                with ThreadPoolExecutor(4) as ex:
+                    looks = [f.result() for f in [ex.submit(contextvars.copy_context().run, check_look, shots[i], Path(shots[i]["out"]), cfg)
+                                                  for i in done]]
+                for i, (ok, problems) in zip(done, looks):
+                    if not ok:
+                        log(f"editor: scene {i + 1} looks wrong, redoing: {problems[:160]}")
+                        Path(shots[i]["out"]).unlink(missing_ok=True)
+                        errs[f"S{i}"] = "IT RENDERED BUT LOOKS WRONG (from its frames): " + problems
+                        if rnd == 1:
+                            fallback[i] = True
             if rnd == 0 and errs:
                 bad = [int(k[1:]) for k, e in errs.items() if not e.startswith("stopped:")]
                 with ThreadPoolExecutor(4) as ex:
@@ -243,10 +309,18 @@ def render(shots, look, ctx, size, work: Path, cfg, progress=lambda m: None):
         shutil.rmtree(job_dir, ignore_errors=True)
 
 
-def _card_code(shot):
-    title = json.dumps((shot.get("card") or shot.get("narration") or shot["scene"])[:80])
+def _card_code(shot, look="kinetic"):
+    """A safe stand-in for a scene that couldn't be made, in the video's own style (tested kit parts only)."""
     vo = shot.get("vo") or (0, 0)
-    cap = (f'<Caption text={json.dumps(shot["narration"])} start={{{vo[0]:.2f}}} end={{{vo[1]:.2f}}} />'
-           if shot.get("narration") else "")
+    film = look in ("minecraft", "roblox", "cinematic", "documentary", "anime")
+    cap = (f'<Caption variant="{"subtitle" if film else "karaoke"}" text={json.dumps(shot["narration"])} start={{{vo[0]:.2f}}} '
+           f'end={{{vo[1]:.2f}}} />' if shot.get("narration") else "")
+    secs = float(shot.get("seconds") or 5)
+    if look in ("minecraft", "roblox"):
+        return ('import React from "react";\nimport { World, Village, Grade, Vignette, Caption, orbit } from "../../kit";\n'
+                f'export default function Scene() {{ return <><World cam={{orbit([0, 0, -3], 30, 14, -25, 15, 0, {secs:.2f})}} '
+                'look={[0, 2, -3]} time="dusk" fov={40}><Village houses={8} seed="fallback" /></World>'
+                f'<Grade from="cold" /><Vignette />{cap}</>; }}\n')
+    title = json.dumps((shot.get("card") or ("" if film else shot.get("narration")) or "")[:80])
     return (f'import React from "react";\nimport {{ Card, Caption }} from "../../kit";\n'
-            f'export default function Scene() {{ return <><Card title={title} />{cap}</>; }}\n')
+            f'export default function Scene() {{ return <>{"<Card title={" + title + "} />" if title != chr(34) * 2 else "<Card title=" + chr(34) + chr(34) + " />"}{cap}</>; }}\n')

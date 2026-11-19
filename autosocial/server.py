@@ -25,6 +25,8 @@ app = FastAPI(title="AutoSocial")
 app.mount("/media", StaticFiles(directory=DATA), name="media")
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 auth.install(app)          # Google login; only users with hasAccess on can use the panel
+from . import stats as _stats  # noqa: E402
+_stats.start()             # Stats page sampler: history is ready when the page opens
 
 
 class _GZipNotMedia:
@@ -626,6 +628,15 @@ def costs_instances(period: str = "month", start: str = "", end: str = "", refre
     if refresh:
         costs.db.col("cost_cache").delete_many({"_id": {"$regex": "^instances\\|"}})
     return costs.instances(period, start or None, end or None)
+
+
+@app.get("/api/stats")
+def machine_stats(since: float = 0):
+    from . import stats
+    st = manager.state()
+    return {**stats.snapshot(since), "app": {
+        "recording": sum(1 for c in st["channels"] if c["watching"]), "queue": st["queue"], "paused": st.get("paused"),
+        "editor_busy": db.editor_busy(), "director": getattr(director, "busy", None)}}
 
 
 @app.get("/api/logs")

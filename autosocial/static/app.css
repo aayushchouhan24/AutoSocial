@@ -356,3 +356,15 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 .bsum div { display: flex; flex-direction: column; } .bsum b { font-size: 20px; font-variant-numeric: tabular-nums; }
 .bexp { cursor: pointer; } .bexp:hover td { background: var(--accent); }
 .bsub td { font-size: 12px; color: var(--muted-fg); } .bsub td:first-child { padding-left: 28px; }
+
+/* stats */
+.sgrid4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+.sbar { height: 6px; border-radius: 3px; background: var(--secondary); overflow: hidden; margin: 6px 0; }
+.sbar i { display: block; height: 100%; background: var(--success); border-radius: 3px; transition: width .4s ease; }
+.sbar i.warn { background: var(--warning); } .sbar i.bad { background: var(--destructive); }
+.sline { display: grid; grid-template-columns: 60px 1fr 48px; gap: 8px; align-items: center; font-size: 12px; }
+.sline em { font-style: normal; text-align: right; color: var(--muted-fg); font-variant-numeric: tabular-nums; }
+.spark { width: 100%; height: 60px; display: block; }
+.spark polyline { fill: none; stroke: var(--info); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+@media (max-width: 1000px) { .sgrid4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.cores { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 2px 16px; margin-top: 10px; }

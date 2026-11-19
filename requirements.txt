@@ -20,3 +20,4 @@ fonttools
 pymongo>=4.10
 dnspython>=2.7
 itsdangerous
+psutil

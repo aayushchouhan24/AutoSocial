@@ -54,6 +54,7 @@ const TITLES = {
   accounts: ["Accounts", "Where approved clips get posted"],
   channels: ["Channels", "Twitch channels to watch"],
   settings: ["Settings", "Detection, AI agents, editing and posting"],
+  stats: ["Stats", "Live state of the server: CPU, memory, GPU, disks, network and what's using them (every 2 seconds)"],
   costs: ["Costs", "What AutoSocial costs to run: server, storage and AI, this month"],
   logs: ["Logs", "What the system is doing"],
   users: ["Users", "People who signed in with Google. Only users with access on can open the panel."],
@@ -66,7 +67,7 @@ function go(page) {
   $("#sidebar").classList.remove("open");
   try { history.replaceState(null, "", "#" + page); } catch { }
   ({ review: loadReview, moments: loadMoments, schedule: loadSchedule, director: loadDirector, editor: loadEditor, accounts: loadAccounts,
-     channels: loadChannels, settings: loadSettings, costs: loadCosts, logs: loadLogs, users: loadUsers, live: renderLive }[page] || (() => { }))();
+     channels: loadChannels, settings: loadSettings, stats: loadStats, costs: loadCosts, logs: loadLogs, users: loadUsers, live: renderLive }[page] || (() => { }))();
 }
 $$("#nav a").forEach(a => a.onclick = () => go(a.dataset.page));
 
@@ -873,6 +874,86 @@ $("#save-settings").onclick = async () => {
 
 // ---------------------------------------------------------------- logs
 const logLine = l => `<div class="${l.level}"><time>${new Date(l.ts * 1000).toLocaleTimeString()}</time>${esc(l.msg)}</div>`;
+// ---------------------------------------------------------------- stats (live machine)
+let STATS = { hist: [], last: 0, timer: null, sort: "cpu" };
+const bytes = (b, d = 1) => { if (b == null) return "–"; const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0; while (Math.abs(b) >= 1024 && i < 4) { b /= 1024; i++; } return b.toFixed(i ? d : 0) + " " + u[i]; };
+const rate = b => bytes(b) + "/s";
+const mbps = b => (b * 8 / 1e6).toFixed(b * 8 / 1e6 < 10 ? 2 : 1) + " Mbps";
+const pctBar = (p, warn = 80, bad = 92) => `<div class="sbar"><i class="${p >= bad ? "bad" : p >= warn ? "warn" : ""}" style="width:${Math.min(100, p || 0)}%"></i></div>`;
+function spark(key, max = 100, fmt = v => Math.round(v) + "%") {
+  const pts = STATS.hist.filter(p => p[key] != null);
+  if (pts.length < 2) return `<div class="spark muted xs">collecting...</div>`;
+  const m = max ?? Math.max(1, ...pts.map(p => p[key])), t0 = pts[0].t, t1 = pts[pts.length - 1].t;
+  const xy = pts.map(p => `${((p.t - t0) / Math.max(1, t1 - t0) * 300).toFixed(1)},${(40 - Math.min(1, p[key] / m) * 38).toFixed(1)}`).join(" ");
+  return `<svg class="spark" viewBox="0 0 300 40" preserveAspectRatio="none"><polyline points="${xy}" /></svg>
+    <div class="row muted xs" style="justify-content:space-between"><span>${Math.round((t1 - t0) / 60)} min ago</span><span>peak ${fmt(Math.max(...pts.map(p => p[key])))}</span><span>now</span></div>`;
+}
+async function loadStats() {
+  clearTimeout(STATS.timer);
+  if (PAGE !== "stats") return;
+  let d;
+  try { d = await api(`/api/stats?since=${STATS.last}`); } catch { STATS.timer = setTimeout(loadStats, 4000); return; }
+  STATS.hist = [...STATS.hist, ...d.history].slice(-450);
+  if (STATS.hist.length) STATS.last = STATS.hist[STATS.hist.length - 1].t;
+  renderStats(d);
+  STATS.timer = setTimeout(loadStats, 2000);
+}
+function renderStats(d) {
+  const n = d.now || {};
+  if (!n.cpu) { $("#machine").innerHTML = `<div class="empty"><b>Starting the sampler</b>Stats appear in a couple of seconds.</div>`; return; }
+  const c = n.cpu, r = n.ram, g = n.gpu?.gpus?.[0], up = Date.now() / 1000 - n.sys.boot, a = d.app || {};
+  const ago2 = s => s > 86400 ? `${Math.floor(s / 86400)}d ${Math.floor(s % 86400 / 3600)}h` : s > 3600 ? `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m` : `${Math.floor(s / 60)}m`;
+  const procs = STATS.sort === "mem" ? n.top_mem : n.top_cpu;
+  $("#machine").innerHTML = `
+    <div class="sgrid4">
+      <div class="card"><div class="muted sm">CPU (${c.count} cores)</div><div class="cbig">${c.total}%</div>${pctBar(c.total)}<div class="muted xs">load ${c.load.map(x => x.toFixed(2)).join(" / ")} ${c.load[0] > c.count ? `<span class="badge warn">overloaded</span>` : ""}</div></div>
+      <div class="card"><div class="muted sm">Memory</div><div class="cbig">${r.pct}%</div>${pctBar(r.pct)}<div class="muted xs">${bytes(r.used)} of ${bytes(r.total)} · swap ${bytes(r.swap_used)}</div></div>
+      <div class="card"><div class="muted sm">GPU ${g ? esc(g.name) : ""}</div><div class="cbig">${g ? (g.util ?? 0) + "%" : "–"}</div>${g ? pctBar(g.util) : ""}<div class="muted xs">${g ? `VRAM ${bytes(g.mem_used * 1048576)} of ${bytes(g.mem_total * 1048576)} · ${g.temp}°C · ${Math.round(g.power)} W` : "no NVIDIA GPU found"}</div></div>
+      <div class="card"><div class="muted sm">Network</div><div class="cbig" style="font-size:22px">↓ ${mbps(n.net.reduce((t, x) => t + x.rx, 0))}</div><div class="muted sm">↑ ${mbps(n.net.reduce((t, x) => t + x.tx, 0))}</div><div class="muted xs">${n.sys.conns ?? "–"} open connections</div></div>
+    </div>
+    <div class="card"><div class="row" style="gap:18px;flex-wrap:wrap">
+      <span class="sm"><b>${a.recording ?? 0}</b> <span class="muted">streams recording</span></span><span class="sm"><b>${a.queue ?? 0}</b> <span class="muted">clips in the pipeline queue</span></span>
+      <span class="sm"><span class="muted">Editor</span> <b>${a.editor_busy ? "working" : "idle"}</b></span><span class="sm"><span class="muted">Director</span> <b>${esc(a.director || "idle")}</b></span>
+      ${a.paused ? `<span class="badge info">shorts, Director and posting paused for the Editor</span>` : ""}
+      <span class="sm muted">up ${ago2(up)} · ${n.sys.procs} processes · ${n.sys.threads} threads${n.sys.host ? " · " + esc(n.sys.host) : ""}</span></div></div>
+    <div class="cgrid">
+      <div class="card"><h2>CPU</h2>${spark("cpu")}
+        <div class="cores">${c.cores.map((p, i) => `<div class="sline"><span>core ${i}</span>${pctBar(p)}<em>${Math.round(p)}%</em></div>`).join("")}</div>
+        <div class="muted xs" style="margin-top:6px">${c.freq ? `${Math.round(c.freq)} MHz · ` : ""}user ${c.times.user}% · system ${c.times.system}% · iowait ${c.times.iowait ?? 0}% · idle ${c.times.idle}%${c.times.steal ? ` · steal ${c.times.steal}%` : ""}</div>
+        <h2 style="margin-top:14px">Load average</h2>${spark("load", null, v => v.toFixed(2))}</div>
+      <div class="card"><h2>Memory</h2>${spark("ram")}
+        <table class="ctable" style="margin-top:8px"><tr><td>Used</td><td>${bytes(r.used)}</td></tr><tr><td>Available</td><td>${bytes(r.available)}</td></tr>
+          <tr><td>Cached + buffers</td><td>${bytes(r.cached + r.buffers)}</td></tr><tr><td>Swap</td><td>${bytes(r.swap_used)} of ${bytes(r.swap_total)}</td></tr></table></div>
+    </div>
+    <div class="cgrid">
+      <div class="card"><h2>GPU</h2>${g ? `${spark("gpu")}<div style="margin-top:8px"></div><div class="muted xs">VRAM</div>${spark("vram")}
+        <table class="ctable" style="margin-top:8px"><tr><td>Model</td><td>${esc(g.name)} (${esc(g.pstate)})</td></tr><tr><td>Utilisation</td><td>${g.util}% (memory bus ${g.mem_util}%)</td></tr>
+          <tr><td>VRAM</td><td>${bytes(g.mem_used * 1048576)} of ${bytes(g.mem_total * 1048576)}</td></tr><tr><td>Temperature</td><td>${g.temp}°C</td></tr>
+          <tr><td>Power</td><td>${g.power} W of ${g.power_limit} W</td></tr><tr><td>Clock</td><td>${g.clock} of ${g.clock_max} MHz</td></tr>
+          <tr><td>Video encoder / decoder</td><td>${g.enc}% / ${g.dec}%</td></tr></table>
+        ${(n.gpu.procs || []).length ? `<div class="muted xs" style="margin-top:8px">Using the GPU: ${n.gpu.procs.map(p => `${esc(p.name)} (pid ${p.pid}, ${bytes(p.mem * 1048576)})`).join(" · ")}</div>` : ""}` : `<div class="muted sm">No NVIDIA GPU found.</div>`}</div>
+      <div class="card"><h2>Disks</h2>
+        ${n.disks.map(x => `<div class="sline" style="grid-template-columns:120px 1fr 160px"><span title="${esc(x.device)}">${esc(x.mount)}</span>${pctBar(x.pct, 80, 90)}<em>${bytes(x.used)} / ${bytes(x.total)} (${x.pct}%)</em></div>`).join("")}
+        <div class="muted xs" style="margin:10px 0 2px">Read</div>${spark("read", null, rate)}<div class="muted xs" style="margin:6px 0 2px">Write</div>${spark("write", null, rate)}
+        <table class="ctable" style="margin-top:8px"><tr><th>Disk</th><th>Read</th><th>Write</th><th>IOPS</th><th>Busy</th></tr>
+          ${n.io.map(x => `<tr><td>${esc(x.disk)}</td><td>${rate(x.read)}</td><td>${rate(x.write)}</td><td>${Math.round(x.riops + x.wiops)}</td><td>${Math.round(x.busy)}%</td></tr>`).join("")}</table></div>
+    </div>
+    <div class="cgrid">
+      <div class="card"><h2>Network</h2><div class="muted xs">Download</div>${spark("rx", null, mbps)}<div class="muted xs" style="margin-top:6px">Upload</div>${spark("tx", null, mbps)}
+        <table class="ctable" style="margin-top:8px"><tr><th>Interface</th><th>Down</th><th>Up</th><th>Total down / up</th><th>Errors</th></tr>
+          ${n.net.map(x => `<tr><td>${esc(x.nic)}</td><td>${mbps(x.rx)}</td><td>${mbps(x.tx)}</td><td>${bytes(x.rx_total)} / ${bytes(x.tx_total)}</td><td>${x.errors + x.drops}</td></tr>`).join("")}</table></div>
+      <div class="card"><h2>What's using the machine</h2>
+        <table class="ctable"><tr><th>Kind</th><th>Processes</th><th>CPU</th><th>Memory</th></tr>
+          ${n.groups.slice(0, 12).map(x => `<tr><td>${esc(x.kind)}</td><td>${x.count}</td><td>${x.cpu.toFixed(0)}%</td><td>${bytes(x.mem)}</td></tr>`).join("")}</table>
+        <div class="muted xs" style="margin-top:6px">CPU % is per core: ${c.count} cores = ${c.count * 100}% in total.${Object.keys(n.temps || {}).length ? " Temperatures: " + Object.entries(n.temps).map(([k, v]) => `${esc(k)} ${Math.round(v)}°C`).join(", ") : ""}</div></div>
+    </div>
+    <div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">Top processes</h2>
+      <div class="seg" id="s-sort"><button data-s="cpu" class="${STATS.sort === "cpu" ? "on" : ""}">By CPU</button><button data-s="mem" class="${STATS.sort === "mem" ? "on" : ""}">By memory</button></div></div>
+      <table class="ctable" style="margin-top:8px"><tr><th>Process</th><th>PID</th><th>CPU</th><th>Memory</th><th>Threads</th><th>Running for</th></tr>
+        ${procs.map(p => `<tr><td><b>${esc(p.kind)}</b><div class="muted xs truncate" style="max-width:640px" title="${esc(p.cmd)}">${esc(p.cmd || p.name)}</div></td><td class="muted">${p.pid}</td><td>${p.cpu}%</td><td>${bytes(p.mem)}</td><td class="muted">${p.threads}</td><td class="muted">${ago2(p.age)}</td></tr>`).join("")}</table></div>`;
+  $$("#s-sort button").forEach(b => b.onclick = () => { STATS.sort = b.dataset.s; renderStats(d); });
+}
+
 // ---------------------------------------------------------------- costs
 // costs are kept in USD; shown in the currency picked on the Costs page (rates: European Central Bank, daily)
 let CUR = "USD", FX = { USD: 1 };

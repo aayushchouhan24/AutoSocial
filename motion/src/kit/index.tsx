@@ -3,8 +3,6 @@
 // repeatable. KIT_DOC in autosocial/scenes.py documents this API for the model: keep the two in sync.
 import React from "react";
 import { AbsoluteFill, Img, interpolate, random, spring, staticFile, useCurrentFrame, useVideoConfig, Easing } from "remotion";
-import { ThreeCanvas } from "@remotion/three";
-import { useThree } from "@react-three/fiber";
 
 export { Easing };
 
@@ -25,9 +23,12 @@ export const usePop = (at = 0, damping = 12) => {
   return spring({ frame: f - at * fps, fps, config: { damping, mass: 0.6 } });
 };
 /** keyframes: [[t, value], ...] -> value at time t (linear between, eased) */
-export const kf = (t: number, keys: [number, number][]) =>
-  keys.length === 1 ? keys[0][1] : interpolate(t, keys.map(k => k[0]), keys.map(k => k[1]),
+export const kf = (t: number, keys: [number, number][]) => {
+  const ks = [...keys].sort((a, b) => a[0] - b[0]);
+  for (let i = 1; i < ks.length; i++) if (ks[i][0] <= ks[i - 1][0]) ks[i] = [ks[i - 1][0] + 0.001, ks[i][1]];
+  return ks.length === 1 ? ks[0][1] : interpolate(t, ks.map(k => k[0]), ks.map(k => k[1]),
     { extrapolateLeft: "clamp", extrapolateRight: "clamp", easing: Easing.inOut(Easing.quad) });
+};
 
 // ------------------------------------------------------------------ backgrounds and layout
 export const Bg: React.FC<{ from?: string; to?: string; angle?: number; children?: React.ReactNode }> =
@@ -107,13 +108,30 @@ export const Title: React.FC<{ text: string; sub?: string; at?: number; color?: 
 
 /** karaoke caption: the narration, a few words at a time, current word highlighted. Pass the narration
  *  text and the seconds it is spoken (start/end); words are spread evenly over that time. */
-export const Caption: React.FC<{ text: string; start?: number; end?: number; color?: string; accent?: string; y?: string; per?: number }> =
-  ({ text, start = 0, end, color = "#fff", accent = "#facc15", y = "82%", per = 4 }) => {
+export const Caption: React.FC<{ text: string; start?: number; end?: number; color?: string; accent?: string; y?: string; per?: number;
+  variant?: "karaoke" | "subtitle" }> =
+  ({ text, start = 0, end, color = "#fff", accent = "#facc15", y = "82%", per = 4, variant = "karaoke" }) => {
     const t = useT();
     const { width, durationInFrames, fps } = useVideoConfig();
     const e = end ?? durationInFrames / fps - 0.2;
     const words = text.split(/\s+/).filter(Boolean);
     if (!words.length || t < start || t > e + 0.3) return null;
+    if (variant === "subtitle") {
+      // film subtitles: small, white, sentence case, one line at a time, soft fade
+      const lines: string[] = [];
+      words.forEach(w => { const l = lines[lines.length - 1]; if (!l || (l + " " + w).length > 42) lines.push(w); else lines[lines.length - 1] = l + " " + w; });
+      const li = Math.min(lines.length - 1, Math.floor(((t - start) / Math.max(0.1, e - start)) * lines.length));
+      const ls = start + (e - start) * li / lines.length, le = start + (e - start) * (li + 1) / lines.length;
+      const o = interpolate(t, [ls, ls + 0.2, le, le + 0.25], [0, 1, 1, li === lines.length - 1 ? 0 : 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
+      return (
+        <AbsoluteFill style={{ alignItems: "center", justifyContent: "flex-end", paddingBottom: Math.round(width < 1300 ? width * 0.3 : width * 0.045) }}>
+          <div style={{ opacity: o, maxWidth: width * 0.8, textAlign: "center", fontFamily: "Inter, system-ui, sans-serif", fontWeight: 500,
+            fontSize: Math.round(width * (width < 1300 ? 0.042 : 0.022)), color, textShadow: "0 2px 6px rgba(0,0,0,.85), 0 0 2px rgba(0,0,0,.9)", letterSpacing: "0.01em" }}>
+            {lines[li]}
+          </div>
+        </AbsoluteFill>
+      );
+    }
     const i = Math.min(words.length - 1, Math.floor(((t - start) / Math.max(0.1, e - start)) * words.length));
     const g = Math.floor(i / per) * per;
     const s = Math.round(width * (width < 1300 ? 0.062 : 0.04));
@@ -295,122 +313,8 @@ export const Ground: React.FC<{ y: number; color?: string; width?: number }> = (
   <div style={{ position: "absolute", left: 0, right: 0, top: y, height: width, background: color, borderRadius: width }} />
 );
 
-// ------------------------------------------------------------------ 3D voxel worlds (Minecraft / Roblox style)
-const BLOCK: Record<string, string> = {
-  grass: "#5fa83a", dirt: "#7a5230", stone: "#8a8a8a", sand: "#e3d38a", water: "#3b7fd4", wood: "#7a5a2e", leaves: "#3f8f2a",
-  plank: "#b8894f", brick: "#a5462f", snow: "#f2f6fa", lava: "#ff6a00", gold: "#f4c430", diamond: "#5fe0e0", obsidian: "#1f1530",
-  glass: "#bfe6ff", tnt: "#d63a2a", coal: "#2b2b2b", iron: "#d8c8b8",
-};
-/** a unit cube at grid position p ([x, y, z], y up). type = block name or a CSS color */
-export const Block: React.FC<{ p: [number, number, number]; type?: string; size?: number; glow?: boolean }> = ({ p, type = "grass", size = 1, glow }) => {
-  const c = BLOCK[type] ?? type;
-  return (
-    <group position={p}>
-      <mesh castShadow receiveShadow>
-        <boxGeometry args={[size, size, size]} />
-        <meshStandardMaterial color={c} roughness={0.9} transparent={type === "water" || type === "glass"} opacity={type === "water" ? 0.75 : type === "glass" ? 0.4 : 1}
-          emissive={glow || type === "lava" ? c : "#000"} emissiveIntensity={glow || type === "lava" ? 0.6 : 0} />
-      </mesh>
-      {type === "grass" && <mesh position={[0, size * 0.45, 0]}><boxGeometry args={[size * 1.001, size * 0.12, size * 1.001]} /><meshStandardMaterial color="#6cc04a" roughness={1} /></mesh>}
-    </group>
-  );
-};
-
-/** blocky hilly terrain: size x size columns around the origin (grass on dirt, sand and water low down) */
-export const Terrain: React.FC<{ size?: number; seed?: string; height?: number; water?: boolean; snow?: boolean }> =
-  ({ size = 24, seed = "w", height = 4, water = true, snow = false }) => {
-    const cols: React.ReactNode[] = [];
-    const h = (x: number, z: number) => Math.floor((Math.sin(x * 0.35 + random(seed) * 6) + Math.cos(z * 0.3 + random(seed + "z") * 6) + 2) / 4 * height);
-    for (let x = -size / 2; x < size / 2; x++) for (let z = -size / 2; z < size / 2; z++) {
-      const top = h(x, z);
-      const isWater = water && top <= 0;
-      cols.push(<Block key={`${x},${z}`} p={[x, isWater ? 0 : top, z]} type={isWater ? "water" : top <= 1 && water ? "sand" : snow && top >= height - 1 ? "snow" : "grass"} />);
-      if (!isWater && top > 0) cols.push(<Block key={`${x},${z}d`} p={[x, top - 1, z]} type="dirt" />);
-    }
-    return <>{cols}</>;
-  };
-/** height of Terrain at a column, to stand things on it (same seed/height as the Terrain) */
-export const groundAt = (x: number, z: number, seed = "w", height = 4, water = true) => {
-  const t = Math.floor((Math.sin(x * 0.35 + random(seed) * 6) + Math.cos(z * 0.3 + random(seed + "z") * 6) + 2) / 4 * height);
-  return water && t <= 0 ? 0.5 : t + 0.5;
-};
-
-export const Tree: React.FC<{ p: [number, number, number]; h?: number }> = ({ p, h = 4 }) => (
-  <>
-    {Array.from({ length: h }, (_, i) => <Block key={i} p={[p[0], p[1] + i, p[2]]} type="wood" />)}
-    {[-1, 0, 1].flatMap(x => [-1, 0, 1].flatMap(z => [0, 1].map(y => <Block key={`${x}${y}${z}`} p={[p[0] + x, p[1] + h + y - 1, p[2] + z]} type="leaves" />)))}
-  </>
-);
-
-/** blocky character. skin: "steve" (Minecraft-like), "noob" (Roblox classic), "zombie", "robot", or colors.
- *  It walks along `path` ([[t, x, z], ...] seconds and grid position); actions: wave, jump, mine, dance. */
-export const Blocky: React.FC<{ path: [number, number, number][]; y?: number; skin?: "steve" | "noob" | "zombie" | "robot" | { head: string; shirt: string; pants: string };
-  action?: "none" | "wave" | "jump" | "mine" | "dance"; actionFrom?: number; scale?: number; hat?: string }> =
-  ({ path, y = 0.5, skin = "steve", action = "none", actionFrom = 0, scale = 1, hat }) => {
-    const t = useT();
-    const S = typeof skin === "object" ? skin : ({
-      steve: { head: "#c69c6d", shirt: "#3aa6a6", pants: "#3b3b9e" }, noob: { head: "#f5cd30", shirt: "#0d69ac", pants: "#a3c34f" },
-      zombie: { head: "#5c9a4a", shirt: "#3aa6a6", pants: "#3b3b9e" }, robot: { head: "#b0b8c0", shirt: "#7d8790", pants: "#4b545c" },
-    } as const)[skin];
-    const ps = [...path].sort((a, b) => a[0] - b[0]);
-    let i = 0;
-    while (i < ps.length - 1 && ps[i + 1][0] <= t) i++;
-    const A = ps[i], B = ps[Math.min(i + 1, ps.length - 1)];
-    const k = B[0] > A[0] ? Math.min(1, Math.max(0, (t - A[0]) / (B[0] - A[0]))) : 0;
-    const x = A[1] + (B[1] - A[1]) * k, z = A[2] + (B[2] - A[2]) * k;
-    const walking = k > 0 && k < 1 && (B[1] !== A[1] || B[2] !== A[2]);
-    const yaw = walking ? Math.atan2(B[1] - A[1], B[2] - A[2]) : (ps.length > 1 ? Math.atan2(ps[ps.length - 1][1] - ps[0][1], ps[ps.length - 1][2] - ps[0][2]) : 0);
-    const sw = walking ? Math.sin(t * 9) * 0.7 : 0;
-    const act = t >= actionFrom ? action : "none";
-    const jump = act === "jump" ? Math.abs(Math.sin((t - actionFrom) * 5)) * 0.8 : 0;
-    const armR = act === "wave" ? -2.6 + Math.sin(t * 10) * 0.4 : act === "mine" ? -1.2 + Math.sin(t * 14) * 0.9 : act === "dance" ? Math.sin(t * 8) * 2 : -sw;
-    const armL = act === "dance" ? -Math.sin(t * 8) * 2 : sw;
-    const bob = act === "dance" ? Math.abs(Math.sin(t * 8)) * 0.15 : 0;
-    const box = (args: [number, number, number], color: string, pos: [number, number, number], key?: string) =>
-      <mesh key={key} position={pos} castShadow><boxGeometry args={args} /><meshStandardMaterial color={color} roughness={0.8} /></mesh>;
-    return (
-      <group position={[x, y + jump + bob, z]} rotation={[0, yaw, 0]} scale={scale * 0.5}>
-        <group position={[0, 1.5, 0]} rotation={[-sw, 0, 0]}>{box([0.45, 1.5, 0.45], S.pants, [-0.24, -0.75, 0])}</group>
-        <group position={[0, 1.5, 0]} rotation={[sw, 0, 0]}>{box([0.45, 1.5, 0.45], S.pants, [0.24, -0.75, 0])}</group>
-        {box([0.95, 1.5, 0.5], S.shirt, [0, 2.25, 0])}
-        <group position={[-0.7, 2.9, 0]} rotation={[armL, 0, 0]}>{box([0.42, 1.4, 0.42], S.head, [0, -0.6, 0])}</group>
-        <group position={[0.7, 2.9, 0]} rotation={[armR, 0, 0]}>{box([0.42, 1.4, 0.42], S.head, [0, -0.6, 0])}</group>
-        {box([0.95, 0.95, 0.95], S.head, [0, 3.5, 0])}
-        {box([0.14, 0.14, 0.02], "#1b1b1b", [-0.2, 3.55, 0.48])}
-        {box([0.14, 0.14, 0.02], "#1b1b1b", [0.2, 3.55, 0.48])}
-        {skin === "noob" && box([0.4, 0.06, 0.02], "#1b1b1b", [0, 3.3, 0.48])}
-        {hat && box([1.05, 0.25, 1.05], hat, [0, 4.05, 0])}
-      </group>
-    );
-  };
-
-/** the 3D stage: sky color, sun + ambient light, camera orbiting/moving between keyframes.
- *  cam: [[t, x, y, z], ...] camera positions over time; look: point the camera looks at. */
-export const World: React.FC<{ cam?: [number, number, number, number][]; look?: [number, number, number]; sky?: string; fog?: boolean; children?: React.ReactNode }> =
-  ({ cam = [[0, 14, 10, 14]], look = [0, 1, 0], sky = "#8ec9ff", fog = true, children }) => {
-    const { width, height } = useVideoConfig();
-    const t = useT();
-    const ks = [...cam].sort((a, b) => a[0] - b[0]);
-    const pos = [1, 2, 3].map(j => ks.length === 1 ? ks[0][j] : interpolate(t, ks.map(k => k[0]), ks.map(k => k[j]),
-      { extrapolateLeft: "clamp", extrapolateRight: "clamp", easing: Easing.inOut(Easing.quad) })) as [number, number, number];
-    return (
-      <AbsoluteFill style={{ background: sky }}>
-        <ThreeCanvas width={width} height={height} camera={{ fov: 50, position: pos }} shadows="percentage">
-          <CamLook pos={pos} look={look} />
-          {fog && <fog attach="fog" args={[sky, 25, 60]} />}
-          <ambientLight intensity={0.7} />
-          <directionalLight position={[12, 20, 8]} intensity={1.6} castShadow shadow-mapSize={[1024, 1024]} />
-          {children}
-        </ThreeCanvas>
-      </AbsoluteFill>
-    );
-  };
-const CamLook: React.FC<{ pos: [number, number, number]; look: [number, number, number] }> = ({ pos, look }) => {
-  const camera = useThree(s => s.camera);
-  camera.position.set(...pos);
-  camera.lookAt(...look);
-  return null;
-};
+// 3D voxel worlds (Minecraft-like / Roblox-like): see voxel.tsx
+export * from "./voxel";
 
 // ------------------------------------------------------------------ fallback scene (used when a scene's code fails)
 export const Card: React.FC<{ title: string; text?: string; bg?: [string, string] }> = ({ title, text, bg = ["#0f172a", "#312e81"] }) => (
