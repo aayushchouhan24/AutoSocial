@@ -54,7 +54,8 @@ FIELDS = {
                     render_path=None, thumb_path=None, duration=0, chapters=[], url=None, external_id=None,
                     error=None, retry_at=0, created_at=None, updated_at=None, posted_at=None),
     "dlinks": dict(key=None, url=None, origin="manual", platform=None, title=None, channel=None, login=None, views=0,
-                   duration=0, status="new", error=None, found=0, digest=None, created_at=None, updated_at=None),
+                   duration=0, status="new", error=None, found=0, digest=None, stage=None, progress=0, eta=None,
+                   thumb_url=None, started_at=None, took=None, created_at=None, updated_at=None),
 }
 db.FIELDS.update(FIELDS)
 
@@ -516,7 +517,8 @@ class Director:
         if v:
             await self.make(v["id"])
             return True
-        link = db.find_one("dlinks", {"status": "new", "origin": "manual"}, sort=[("id", 1)])
+        link = (db.find_one("dlinks", {"status": "new", "priority": 1}, sort=[("id", 1)])
+                or db.find_one("dlinks", {"status": "new", "origin": "manual"}, sort=[("id", 1)]))
         if not link and self._scans_today() < int(self.cfg().get("dir_youtube_scans_per_day", 4)):
             for origin in ("creator", "search"):
                 link = db.find_one("dlinks", {"status": "new", "origin": origin},
@@ -524,7 +526,10 @@ class Director:
                 if link:
                     break
         seg = db.find_one("dsegments", {"status": "new"}, sort=[("views", -1), ("id", -1)])
-        # new library pieces first (cheap), long scans when the analysis queue is empty
+        # "Watch now" first, then new library pieces (cheap), then long scans
+        if link and link.get("priority"):
+            await self.scan(link["id"])
+            return True
         if seg:
             await self.analyze(seg["id"])
             return True
@@ -552,94 +557,138 @@ class Director:
     # ------------------------------------------------------------ scan (long video / VOD -> segments)
     async def scan(self, lid):
         link = db.find_one("dlinks", {"id": lid})
-        _upd("dlinks", lid, status="scanning", error=None)
-        self.busy = f"Scanning {link.get('title') or link['url']}"
+        _upd("dlinks", lid, status="scanning", error=None, started_at=_now(), stage="Reading video info", progress=0, priority=0)
+        self.busy = f"Watching {link.get('title') or link['url']}"
         work = SRC_DIR / str(lid)
         work.mkdir(parents=True, exist_ok=True)
         try:
             n = await self._scan(link, work)
-            _upd("dlinks", lid, status="done", found=n)
-            log(f"director: scanned {link.get('title') or link['url']}: {n} moments")
+            started = (db.find_one("dlinks", {"id": lid}) or {}).get("started_at") or _now()
+            _upd("dlinks", lid, status="done", found=n, stage=f"Done: {n} moments", progress=100, eta=0,
+                 took=round(_now() - started))
+            log(f"director: watched {link.get('title') or link['url']}: {n} moments")
         except Exception as e:
-            _upd("dlinks", lid, status="failed", error=str(e)[-500:])
+            _upd("dlinks", lid, status="failed", error=str(e)[-500:], eta=0)
             log(f"director: scan failed ({link['url']}): {e}", "warn")
         finally:
             shutil.rmtree(work, ignore_errors=True)
+            publish("director", None)
+
+    def _stage(self, lid, stage, progress, eta=None):
+        _upd("dlinks", lid, stage=stage, progress=int(progress), eta=int(eta) if eta is not None else None)
+        publish("director", None)
 
     async def _scan(self, link, work):
-        yt = _is_yt(link["url"])
+        lid, yt, cfg = link["id"], _is_yt(link["url"]), self.cfg()
         meta = json.loads(await asyncio.to_thread(_ytdlp, ["-J", link["url"]], yt, 180))
         if meta.get("is_live") or meta.get("live_status") == "is_live":
-            raise RuntimeError("still live: the live recorder handles it")
+            raise RuntimeError("still live: the live recorder handles it; it's watched after the stream ends")
         title, chan = meta.get("title") or "", meta.get("channel") or meta.get("uploader") or ""
-        if link["origin"] != "creator" and not GTA6.search(f"{title} {meta.get('description') or ''}"[:3000]) \
-                and link["origin"] != "manual":
+        if link["origin"] == "search" and not GTA6.search(f"{title} {meta.get('description') or ''}"[:3000]):
             raise RuntimeError("not GTA 6")
         dur = float(meta.get("duration") or 0)
-        limit = min(dur or 4 * 3600, 4 * 3600)
-        _upd("dlinks", link["id"], title=title, channel=chan, duration=dur, views=meta.get("view_count") or 0)
-        # 1) audio (native download: fast) -> transcript in 10-minute chunks so live clips can share the GPU
-        await asyncio.to_thread(_ytdlp, ["-f", "ba[ext=m4a]/ba/b", "-o", str(work / "audio.%(ext)s"), link["url"]],
-                                yt, 3600)
+        budget = int(float(cfg.get("dir_scan_hours", 4)) * 6)          # 10-minute chunks we transcribe
+        _upd("dlinks", lid, title=title, channel=chan, duration=dur, views=meta.get("view_count") or 0,
+             thumb_url=meta.get("thumbnail"))
+        # 1) audio only (parallel fragments: fast even for 20 h VODs)
+        self._stage(lid, "Downloading audio", 3)
+        await asyncio.to_thread(_ytdlp, ["-N", "8", "-f", "ba[ext=m4a]/ba/b", "-o", str(work / "audio.%(ext)s"),
+                                         link["url"]], yt, 3600)
         audio = next(work.glob("audio.*"))
-        lines, loud = [], []
-        for c0 in range(0, int(limit), 600):
-            chunk = work / f"c{c0}.wav"
-            await asyncio.to_thread(run, [FFMPEG, "-y", "-hide_banner", "-loglevel", "error", "-ss", str(c0), "-t", "600",
+        # 2) loudness of the whole thing -> transcribe the most active stretches (not just the first hours,
+        #    which on launch day are often waiting / pre-show)
+        self._stage(lid, "Finding the active parts", 8)
+        loud = await asyncio.to_thread(self._loudness, audio)
+        n_chunks = max(1, int((dur or len(loud) * 10) // 600) + 1)
+        if n_chunks <= budget:
+            chunks = list(range(n_chunks))
+        else:
+            score = {}
+            for c in range(n_chunks):
+                vals = sorted((v for t, v in loud if c * 600 <= t < (c + 1) * 600), reverse=True)[:15]
+                score[c] = sum(vals) / len(vals) if vals else -99
+            chunks = sorted(sorted(score, key=lambda c: -score[c])[:budget])
+        lines, t0 = [], _now()
+        for i, c in enumerate(chunks):
+            left = (_now() - t0) / i * (len(chunks) - i) if i else len(chunks) * 25
+            self._stage(lid, f"Transcribing {i + 1}/{len(chunks)} (at {longform.ts(c * 600)})",
+                        10 + 60 * i / len(chunks), left + 120)
+            chunk = work / f"c{c}.wav"
+            await asyncio.to_thread(run, [FFMPEG, "-y", "-hide_banner", "-loglevel", "error", "-ss", str(c * 600), "-t", "600",
                                           "-i", str(audio), "-ac", "1", "-ar", "16000", str(chunk)])
             tx = await self._transcribe(chunk, link.get("login"))
-            lines += [f"[{longform.ts(c0 + s['s'])}] {s['text']}" for s in tx["segments"]]
-            loud += self._loudness(chunk, c0)
+            lines.append(f"--- {longform.ts(c * 600)} to {longform.ts(c * 600 + 600)} ---")
+            lines += [f"[{longform.ts(c * 600 + s['s'])}] {s['text']}" for s in tx["segments"]]
             chunk.unlink(missing_ok=True)
         top = sorted(loud, key=lambda x: -x[1])[:30]
-        n_want = max(4, min(14, int(limit // 900) + 3))
-        text = (f"Video: {title}\nChannel: {chan}\nLength: {longform.ts(limit)}\n\nLOUDEST 10-second stretches "
-                f"(start, dBFS): {', '.join(f'{longform.ts(t)} {db_:.0f}' for t, db_ in sorted(top))}\n\n"
-                f"TRANSCRIPT:\n" + "\n".join(lines)[:180000])
-        resp = await asyncio.to_thread(ask, SCOUT.format(n=n_want), [{"type": "text", "text": text}], Scout, self.cfg())
-        _upd("dlinks", link["id"], digest=resp.parsed_output.digest)
-        moments = [m for m in resp.parsed_output.moments if 0 <= m.start < m.end <= limit + 5][:n_want]
+        n_want = max(4, min(14, len(chunks) // 2 + 3))
+        self._stage(lid, "AI is watching the transcript", 72, 90)
+        text = (f"Video: {title}\nChannel: {chan}\nLength: {longform.ts(dur)} (only the most active parts are "
+                f"transcribed below)\n\nLOUDEST 10-second stretches (start, dBFS): "
+                f"{', '.join(f'{longform.ts(t)} {v:.0f}' for t, v in sorted(top))}\n\nTRANSCRIPT:\n"
+                + "\n".join(lines)[:180000])
+        resp = await asyncio.to_thread(ask, SCOUT.format(n=n_want), [{"type": "text", "text": text}], Scout, cfg)
+        _upd("dlinks", lid, digest=resp.parsed_output.digest)
+        moments = [m for m in resp.parsed_output.moments if 0 <= m.start < m.end <= (dur or 1e9) + 5][:n_want]
         if not moments:
             return 0
-        # 2) full video (native download), cut each moment with padding, drop the big file
-        await asyncio.to_thread(_ytdlp, ["-f", "bv*[height<=1080][vcodec^=avc1]+ba/bv*[height<=1080]+ba/b[height<=1080]/b",
-                                         "--merge-output-format", "mp4", "-o", str(work / "full.%(ext)s"), link["url"]],
-                                yt, 7200)
-        full = next(p for p in work.glob("full.*") if p.suffix in (".mp4", ".mkv", ".webm"))
+        # 3) video for just those moments
         login = (link.get("login") or re.sub(r"[^a-z0-9_]", "", chan.lower())).removeprefix("yt-")
+        src, full = None, None
+        if not yt:
+            self._stage(lid, "Opening the stream", 78)
+            src = (await asyncio.to_thread(_ytdlp, ["-g", "-f", "best[height<=1080]/best", link["url"]], False, 120)).split()[0]
+        elif dur and dur <= 6 * 3600:
+            self._stage(lid, "Downloading video", 78, 120)
+            await asyncio.to_thread(_ytdlp, ["-N", "8", "-f", "bv*[height<=1080][vcodec^=avc1]+ba/bv*[height<=1080]+ba/b[height<=1080]/b",
+                                             "--merge-output-format", "mp4", "-o", str(work / "full.%(ext)s"), link["url"]],
+                                    True, 7200)
+            full = next(p for p in work.glob("full.*") if p.suffix in (".mp4", ".mkv", ".webm"))
         n = 0
-        for m in moments:
+        for i, m in enumerate(moments):
+            self._stage(lid, f"Cutting moment {i + 1}/{len(moments)}", 82 + 17 * i / len(moments), (len(moments) - i) * 20)
             a, b = max(0.0, m.start - 8), m.end + 8
             sid = db.insert("dsegments", dict(FIELDS["dsegments"], key=f"{link['key']}@{int(m.start)}",
                                               source="youtube" if yt else "twitch_vod",
                                               platform="youtube" if yt else "twitch", login=login, channel=chan,
-                                              url=link["url"] + (f"&t={int(m.start)}" if yt else ""), title=title,
-                                              views=link.get("views") or meta.get("view_count") or 0,
-                                              summary=m.why, link_id=link["id"], status="cutting",
+                                              url=link["url"] + (f"&t={int(m.start)}" if yt else f"?t={int(m.start)}s"),
+                                              title=title, views=link.get("views") or meta.get("view_count") or 0,
+                                              summary=m.why, link_id=lid, status="cutting",
                                               created_at=_now(), updated_at=_now()))
             out = SEG_DIR / f"{sid}.mp4"
             try:
-                await asyncio.to_thread(run, [FFMPEG, "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{a:.2f}",
-                                              "-i", str(full), "-t", f"{b - a:.2f}", "-map", "0:v:0", "-map", "0:a:0?",
-                                              "-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart",
-                                              str(out)])
+                if full or src:          # local file, or seek straight into the Twitch HLS (only those segments load)
+                    await asyncio.to_thread(run, [FFMPEG, "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{a:.2f}",
+                                                  "-i", str(full or src), "-t", f"{b - a:.2f}", "-map", "0:v:0", "-map", "0:a:0?",
+                                                  "-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart",
+                                                  str(out)], None, 900)
+                else:                    # very long YouTube video: just this section
+                    await asyncio.to_thread(_ytdlp, ["-f", "bv*[height<=1080]+ba/b[height<=1080]/b", "--download-sections",
+                                                     f"*{a:.0f}-{b:.0f}", "--merge-output-format", "mp4", "--force-overwrites",
+                                                     "-o", str(out), link["url"]], True, 1800)
                 _upd("dsegments", sid, path=str(out), status="new")
                 n += 1
             except Exception as e:
                 _upd("dsegments", sid, status="failed", error=str(e)[-300:])
+        self.poke()
         return n
 
     @staticmethod
-    def _loudness(wav, offset):
+    def _loudness(path):
+        """(second, dBFS) every 10 s over the whole file, streamed (constant memory even for 20 h)."""
         import numpy as np
-        pcm = run([FFMPEG, "-hide_banner", "-loglevel", "error", "-i", str(wav), "-ac", "1", "-ar", "8000", "-f", "s16le",
-                   "pipe:1"])
-        a = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
-        out = []
-        for i in range(0, len(a), 80000):
-            seg = a[i:i + 80000]
-            if len(seg):
-                out.append((offset + i // 8000, float(20 * np.log10(np.sqrt(np.mean(seg * seg)) + 1e-9))))
+        rate, win = 4000, 40000
+        p = subprocess.Popen([FFMPEG, "-hide_banner", "-loglevel", "error", "-i", str(path), "-ac", "1", "-ar", str(rate),
+                              "-f", "s16le", "pipe:1"], stdout=subprocess.PIPE)
+        out, t = [], 0
+        while True:
+            buf = p.stdout.read(win * 2)
+            if not buf:
+                break
+            a = np.frombuffer(buf, dtype=np.int16).astype(np.float32) / 32768.0
+            out.append((t, float(20 * np.log10(np.sqrt(np.mean(a * a)) + 1e-9))))
+            t += 10
+        p.wait()
         return out
 
     # ------------------------------------------------------------ analyze one library piece
@@ -1018,9 +1067,12 @@ def panel(director):
     from .pipeline import media_url
     segs = db.find("dsegments", {"created_at": {"$gt": _now() - 96 * 3600}}, sort=[("id", -1)], limit=400,
                    fields=["status", "score", "channel", "platform", "summary", "topics", "thumb", "url", "title",
-                           "category", "error", "used_by", "short_moment_id", "source", "created_at", "views"])
+                           "category", "error", "used_by", "short_moment_id", "source", "created_at", "views",
+                           "path", "link_id", "duration"])
     for s in segs:
         s["thumb_url"] = media_url(s["thumb"]) if s.get("thumb") else None
+        s["video_url"] = media_url(s["path"]) if s.get("path") and Path(s["path"]).exists() else None
+        s.pop("path", None)
     vids = db.find("dvideos", {}, sort=[("id", -1)], limit=30)
     for v in vids:
         v["video_url"] = media_url(v["render_path"]) if v.get("render_path") and Path(v["render_path"]).exists() else None
@@ -1030,7 +1082,9 @@ def panel(director):
     for s in segs:
         stats[s["status"]] = stats.get(s["status"], 0) + 1
     return {"on": director.on(), "busy": director.busy, "videos": vids,
-            "links": db.find("dlinks", {}, sort=[("id", -1)], limit=40),
+            "links": sorted(db.find("dlinks", {}, sort=[("id", -1)], limit=60),
+                            key=lambda l: ({"scanning": 0, "new": 1}.get(l["status"], 2), -(l.get("priority") or 0), -l["id"])),
+            "scans_today": director._scans_today(), "scans_cap": int(director.cfg().get("dir_youtube_scans_per_day", 24)),
             "segments": sorted([s for s in segs if s["status"] in ("ready", "used", "new", "analyzing", "cutting")],
                                key=lambda s: (s["status"] != "ready", -(s.get("score") or 0)))[:150],
             "rejected": [s for s in segs if s["status"] in ("rejected", "failed")][:40],

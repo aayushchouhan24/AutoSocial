@@ -374,7 +374,7 @@ function dvideoCard(v) {
 
 function dsegCard(s) {
   return `<div class="dseg">
-    ${s.thumb_url ? `<img src="${s.thumb_url}" alt="" loading="lazy">` : `<div class="dseg-ph"></div>`}
+    ${s.thumb_url ? `<div class="dseg-th" ${s.video_url ? `data-play="${s.video_url}" title="Play"` : ""}><img src="${s.thumb_url}" alt="" loading="lazy">${s.video_url ? `<span class="dplay">▶ ${s.duration ? fmtDur(s.duration) : ""}</span>` : ""}</div>` : `<div class="dseg-ph"></div>`}
     <div class="dseg-b">
       <div class="row" style="gap:6px">${s.score ? `<span class="badge ${s.score >= 75 ? "ok" : s.score >= 60 ? "info" : "warn"}">${s.score}</span>` : ""}${dbadge(s.used_by && s.status === "ready" ? "used" : s.status)}${s.short_moment_id ? `<span class="badge">short #${s.short_moment_id}</span>` : ""}</div>
       <div class="sm" style="font-weight:500">${esc(s.channel || "")} <span class="muted xs">· ${esc(SRC[s.source] || s.source)}${s.views ? " · " + Number(s.views).toLocaleString() + " views" : ""}</span></div>
@@ -391,9 +391,27 @@ async function loadDirector() {
   const older = d.videos.filter(v => !today.includes(v));
   const lib = DLIB === "ready" ? d.segments.filter(s => s.status === "ready" && !s.used_by)
     : DLIB === "queue" ? d.segments.filter(s => s.status !== "ready" && s.status !== "used") : DLIB === "used" ? d.segments.filter(s => s.used_by || s.status === "used") : d.rejected;
-  const links = d.links.slice(0, 12).map(l => `<div class="post" style="grid-template-columns:minmax(0,1fr) auto auto">
-      <div style="min-width:0"><div class="t">${esc(l.title || l.url)}</div><div class="muted xs">${esc(l.channel || "")} · ${esc(l.origin)}${l.duration ? " · " + fmtDur(l.duration) : ""}${l.found ? " · " + l.found + " moments" : ""}${l.error ? ` · <span style="color:var(--destructive)">${esc(l.error.slice(0, 120))}</span>` : ""}</div></div>
-      ${dbadge(l.status)}<a class="btn sm ghost" href="${esc(l.url)}" target="_blank" rel="noopener">Open</a></div>`).join("");
+  const segsBy = {}; d.segments.concat(d.rejected).forEach(s => { if (s.link_id) (segsBy[s.link_id] ||= []).push(s); });
+  const fmtEta = s => s >= 3600 ? `${(s / 3600).toFixed(1)} h` : s >= 60 ? `${Math.round(s / 60)} min` : `${s} s`;
+  const queued = d.links.filter(l => l.status === "new").length;
+  const links = d.links.slice(0, 40).map(l => {
+    const segs = segsBy[l.id] || [];
+    const bar = l.status === "scanning" ? `<div class="dprog"><i style="width:${l.progress || 0}%"></i></div><div class="muted xs">${esc(l.stage || "Starting")} · ${l.progress || 0}%${l.eta ? " · about " + fmtEta(l.eta) + " left" : ""}</div>` : "";
+    const info = l.status === "done" ? `${l.found || 0} moments${l.took ? " · took " + fmtEta(l.took) : ""}` : l.status === "failed" ? `<span style="color:var(--destructive)">Stopped: ${esc((l.error || "").slice(0, 200))}</span>` : l.status === "skipped" ? "Skipped" : l.status === "new" ? (l.priority ? "Next up" : "Waiting in queue") : "";
+    return `<div class="dlink">
+      ${l.thumb_url ? `<img src="${esc(l.thumb_url)}" alt="" loading="lazy">` : `<div class="dlink-ph"></div>`}
+      <div style="min-width:0;display:grid;gap:4px">
+        <div class="t">${esc(l.title || l.url)}</div>
+        <div class="muted xs">${esc(l.channel || "")} · ${esc({ creator: "your creator", search: "found on YouTube", manual: "your link" }[l.origin] || l.origin)}${l.duration ? " · " + fmtDur(l.duration) : ""}${l.views ? " · " + Number(l.views).toLocaleString() + " views" : ""}</div>
+        ${bar}${info ? `<div class="xs">${info}</div>` : ""}
+        ${l.digest ? `<details><summary class="xs">What happened in this stream</summary><div class="muted sm" style="margin-top:6px;white-space:pre-wrap">${esc(l.digest)}</div></details>` : ""}
+        ${segs.length ? `<details><summary class="xs">Moments found (${segs.length})</summary><div class="dseg-grid" style="margin-top:8px">${segs.map(dsegCard).join("")}</div></details>` : ""}
+      </div>
+      <div class="row" style="gap:6px;justify-content:flex-end;align-content:start">${dbadge(l.status)}
+        ${["new", "failed", "skipped"].includes(l.status) && !l.priority ? `<button class="btn sm outline" data-dl="now" data-id="${l.id}">${l.status === "failed" ? "Retry" : "Watch now"}</button>` : ""}
+        ${l.status === "new" ? `<button class="btn sm ghost" data-dl="skip" data-id="${l.id}">Skip</button>` : ""}
+        <a class="btn sm ghost" href="${esc(l.url)}" target="_blank" rel="noopener">Open</a></div></div>`;
+  }).join("");
   $("#director").innerHTML = `
     <div class="stats" style="grid-template-columns:repeat(4,minmax(0,1fr))">
       <div class="stat"><div class="k">Director</div><div class="v" style="font-size:18px">${d.on ? "On" : "Off"}</div><div class="muted xs">${esc(d.busy || "Idle")}</div></div>
@@ -412,11 +430,13 @@ async function loadDirector() {
       <button data-l="ready" class="${DLIB === "ready" ? "on" : ""}">Ready</button><button data-l="queue" class="${DLIB === "queue" ? "on" : ""}">In progress</button>
       <button data-l="used" class="${DLIB === "used" ? "on" : ""}">In videos</button><button data-l="dropped" class="${DLIB === "dropped" ? "on" : ""}">Dropped</button></div></div>
     ${lib.length ? `<div class="dseg-grid">${lib.map(dsegCard).join("")}</div>` : `<div class="empty"><b>Nothing here</b>New footage shows up as it's found and analysed.</div>`}
-    ${links ? `<h2 style="margin:24px 0 10px">Long streams and videos to scan</h2><div class="card flush">${links}</div>` : ""}`;
+    ${links ? `<h2 style="margin:24px 0 4px">Past streams and videos being watched</h2><div class="muted xs" style="margin-bottom:10px">${d.scans_today} of ${d.scans_cap} watched today · ${queued} waiting · each takes about 8-15 min (its most active 4 h are transcribed). Watch now skips the queue and the daily limit.</div><div class="card flush">${links}</div>` : ""}`;
   $("#dlink").onsubmit = async e => { e.preventDefault(); const url = e.target.url.value.trim(); if (!url) return; await api("/api/director/link", { method: "POST", body: { url } }); toast("Added. It's scanned and analysed in the background."); loadDirector(); };
   $("#dcollect").onclick = async () => { await api("/api/director/collect", { method: "POST" }); toast("Looking for new footage."); };
   $("#dplan").onclick = async () => { const b = $("#dplan"); b.disabled = true; b.textContent = "Planning..."; try { const r = await api("/api/director/plan", { method: "POST" }); toast(`Planned ${r.planned} video(s).`); } finally { loadDirector(); } };
   $$("#dlib button").forEach(b => b.onclick = () => { DLIB = b.dataset.l; loadDirector(); });
+  $$("[data-dl]").forEach(b => b.onclick = async () => { b.disabled = true; await api(`/api/director/links/${b.dataset.id}/${b.dataset.dl}`, { method: "POST" }); toast(b.dataset.dl === "now" ? "Watching it next." : "Skipped."); loadDirector(); });
+  $$("[data-play]").forEach(el => el.onclick = () => { el.outerHTML = `<video src="${el.dataset.play}" controls autoplay style="width:100%;aspect-ratio:16/9;background:#000;display:block"></video>`; });
   $$("[data-dd]").forEach(b => b.onclick = () => { const x = $("#dd-" + b.dataset.dd); x.hidden = !x.hidden; });
   $$("[data-dv]").forEach(b => b.onclick = async () => {
     const a = b.dataset.dv;
@@ -601,6 +621,7 @@ const SMETA = [
     ["dir_video_minutes", "Video length (minutes)", ""], ["dir_min_video_score", "Critic bar for long videos", "Plans the critic scores below this are not made (Make anyway on the Director page)"],
     ["dir_min_segment_score", "Min moment score", "Footage scoring below this is dropped"], ["dir_twitch_min_views", "Min Twitch clip views", "Your watched channels: any"],
     ["dir_youtube_scans_per_day", "Past streams watched per day", "Twitch VODs, YouTube streams and gameplay: transcribed, summarised and mined for footage"],
+    ["dir_scan_hours", "Hours transcribed per stream", "Its most active parts. More = better ideas, slower"],
     ["dir_voice", "Narrator voice", "AWS Polly voice (Matthew, Stephen, Ruth, Danielle...)"],
     ["dir_make_shorts", "Also make Shorts", ""], ["dir_short_min_score", "Short at moment score", ""]]],
 ];

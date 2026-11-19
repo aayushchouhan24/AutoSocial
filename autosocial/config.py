@@ -166,7 +166,8 @@ DEFAULT_SETTINGS = {
     "dir_min_segment_score": 45,     # library moments below this are dropped
     "dir_min_video_score": 55,       # critic's predicted score a long video needs to be made
     "dir_twitch_min_views": 1500,    # Twitch clips need this many views (your watched channels: any)
-    "dir_youtube_scans_per_day": 8,  # past streams/VODs/gameplay videos watched (transcribed + scouted) per day
+    "dir_youtube_scans_per_day": 24, # past streams/VODs/gameplay videos watched (transcribed + scouted) per day
+    "dir_scan_hours": 4,             # hours of each stream transcribed: its most active parts
     "dir_voice": "Matthew",          # AWS Polly voice for the narration
     "dir_make_shorts": True,         # strong standalone moments also become Shorts
     "dir_short_min_score": 62,

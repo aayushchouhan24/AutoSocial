@@ -470,6 +470,26 @@ async def director_plan(replace: bool = False):
     return {"planned": n}
 
 
+@app.post("/api/director/links/{lid}/{action}")
+def director_link_action(lid: int, action: str):
+    l = db.find_one("dlinks", {"id": lid})
+    if not l:
+        raise HTTPException(404, "no such link")
+    if action == "now":                      # watch next, ahead of the queue and the daily cap
+        if l["status"] == "scanning":
+            raise HTTPException(400, "already being watched")
+        db.update("dlinks", {"id": lid}, priority=1, status="new", error=None)
+    elif action == "skip":
+        if l["status"] == "scanning":
+            raise HTTPException(400, "already being watched")
+        db.update("dlinks", {"id": lid}, status="skipped", priority=0)
+    else:
+        raise HTTPException(400, "unknown action")
+    director.poke()
+    events.publish("director", None)
+    return {"ok": True}
+
+
 @app.post("/api/director/videos/{vid}/{action}")
 async def director_video(vid: int, action: str):
     v = db.find_one("dvideos", {"id": vid})
