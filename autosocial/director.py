@@ -880,6 +880,15 @@ class Director:
             dur = info["duration"]
             if dur < 5:
                 raise RuntimeError("too short")
+            if seg["source"] == "twitch_clip" and dur < 25 and not seg.get("extended"):
+                # viewer clips are often 10-20 s: take the moment again from the VOD with setup + aftermath
+                longer = await self._extend_from_vod(seg, dur)
+                if longer:
+                    _upd("dsegments", sid, path=str(longer), extended=True)
+                    seg = db.find_one("dsegments", {"id": sid})
+                    path = longer
+                    dur = (await asyncio.to_thread(probe, path))["duration"]
+                    log(f"director: #{sid} {seg.get('channel')}: short viewer clip, took the full moment from the VOD ({dur:.0f}s)")
             tx = await self._transcribe(path, self._creator(seg))
             rows = await asyncio.to_thread(timeline, path, tx.get("words", []), [], 0)
             fr = []
