@@ -31,3 +31,6 @@ graphify-out/
 Thumbs.db
 .DS_Store
 node_modules/
+
+# AI-written scenes (rendered per job, then deleted)
+motion/src/gen/

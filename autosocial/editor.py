@@ -21,7 +21,7 @@ from typing import List, Literal
 
 from pydantic import BaseModel
 
-from . import db, longform
+from . import db, longform, scenes, storage
 from .config import DATA, FFMPEG, PYTHON, yt_cookie_args
 from .events import log, on_loop, publish
 from .judge import _img, ask
@@ -37,7 +37,8 @@ FONT = {".ttf", ".otf"}
 
 FIELDS = dict(name=None, files=[], links=[], guide="", prompt="", aspect="16:9", length=60, status="draft", stage=None,
               progress=0, error=None, notes={}, style=None, plan=None, render_path=None, preview_path=None,
-              thumb_path=None, qa=None, history=[], feedback=None, created_at=None, updated_at=None)
+              thumb_path=None, qa=None, history=[], feedback=None, look="auto", voiceover=True, in_s3=False, created_at=None,
+              updated_at=None)
 db.FIELDS["eprojects"] = FIELDS
 
 
@@ -109,6 +110,9 @@ class EHit(BaseModel):
 
 class EShot(BaseModel):
     file: str
+    scene: str
+    narration: str
+    images: List[str]
     in_t: float
     out_t: float
     card: str
@@ -119,6 +123,7 @@ class EShot(BaseModel):
 
 
 class EPlan(BaseModel):
+    look: str
     title: str
     summary: str
     music: str
@@ -145,7 +150,20 @@ guidelines and the style of their references (style notes). Output a shot list i
 - music: an uploaded music file name, "auto" for a royalty-free track picked by mood, or "" for none.
 - intro_title: animated title at the start; end_card: animated end card with end_line.
 - notes_for_user: 1-3 sentences on the choices you made (and anything you couldn't do).
-Make it feel hand-edited: strong opening in the first 3 seconds, rhythm that matches the references, no filler."""
+Make it feel hand-edited: strong opening in the first 3 seconds, rhythm that matches the references, no filler.
+
+GENERATED SCENES (no footage needed): a shot with file "" is a scene made from scratch (animation, or AI images
+for the image styles). For it:
+- scene: a full visual description: setting, characters, what each does second by second, camera, mood, on-screen
+  text. Another artist draws it from this alone, so be concrete and visual. Keep each scene to one clear idea.
+- narration: the voiceover line spoken over it ("" for none). About 2.5 words per second of the scene.
+- images: for image styles (cinematic, anime, documentary) 1-3 detailed image prompts (subject, setting,
+  lighting, composition, no text in the image); [] for drawn styles.
+- in_t 0, out_t = seconds on screen (2-12). card: big on-screen words if any.
+For footage shots leave scene, narration "" and images [].
+With no footage every shot is a scene: open with a hook scene, build the story, end on a payoff. Use scenes with
+footage too when the edit needs something the footage can't show (intro, explanation, map, chart, recap).
+look: the visual style of the scenes, one of: LOOKS. Use the user's choice when given; otherwise pick what fits."""
 
 
 # ---------------------------------------------------------------- the worker
@@ -168,6 +186,10 @@ class Editor:
                     _upd(p["id"], status="failed", error=str(e)[-600:])
                     log(f"editor: project #{p['id']} failed: {e}", "error")
                 continue
+            try:
+                await asyncio.to_thread(offload_idle)
+            except Exception as e:
+                log(f"editor: S3 offload failed: {str(e)[:200]}", "warn")
             self._wake.clear()
             try:
                 await asyncio.wait_for(self._wake.wait(), 20)
@@ -264,15 +286,24 @@ class Editor:
         text = (f"WHAT THE USER WANTS:\n{p['prompt']}\n\nFormat: {p['aspect']}, about {p['length']} seconds.\n\n"
                 f"GUIDELINES:\n{p.get('guide') or '(none)'}\n\nSTYLE NOTES FROM THE REFERENCES:\n"
                 f"{json.dumps(p.get('style'), ensure_ascii=False) if p.get('style') else '(no references)'}\n\n"
-                f"UPLOADED MUSIC: {', '.join(music) or 'none'}\n\nFOOTAGE:\n" + "\n".join(foot))
+                f"UPLOADED MUSIC: {', '.join(music) or 'none'}\n\n"
+                f"SCENE STYLE: {p.get('look') if p.get('look') not in (None, '', 'auto') else 'your choice'}\n"
+                f"VOICEOVER: {'yes, narrate the scenes' if p.get('voiceover', True) else 'no voiceover, music and on-screen text only'}\n\n"
+                f"FOOTAGE:\n" + ("\n".join(foot) or "(none: make the whole video from generated scenes)"))
         if p.get("feedback") and p.get("plan"):
             text += (f"\n\nPREVIOUS CUT (shot list):\n{json.dumps(p['plan']['shots'], ensure_ascii=False)}"
                      f"\n\nTHE USER'S FEEDBACK ON IT (do exactly this):\n{p['feedback']}")
-        r = await asyncio.to_thread(ask, PLANNER, [{"type": "text", "text": text}], EPlan, db.settings())
+        system = PLANNER.replace("LOOKS", ", ".join(f"{k} ({v[0]})" for k, v in scenes.STYLES.items()))
+        r = await asyncio.to_thread(ask, system, [{"type": "text", "text": text}], EPlan, db.settings())
         plan = r.parsed_output.model_dump()
         names = {f["name"]: f for f in p["files"]}
         shots = []
         for s in plan["shots"]:
+            if not s.get("file"):                         # generated scene
+                if (s.get("scene") or "").strip():
+                    secs = max(1.5, min(20.0, (s["out_t"] - s["in_t"]) or 4.0))
+                    shots.append({**s, "file": "", "in_t": 0.0, "out_t": round(secs, 2)})
+                continue
             n = (p.get("notes") or {}).get(s["file"])
             if s["file"] not in names or not n:
                 continue
@@ -280,8 +311,10 @@ class Editor:
             b = min(n["duration"], max(s["out_t"], a + 0.8)) if names[s["file"]]["kind"] == "footage" else max(1.5, s["out_t"] - s["in_t"])
             shots.append({**s, "in_t": round(a, 2), "out_t": round(b, 2)})
         if not shots:
-            raise RuntimeError("the AI editor couldn't build a shot list from these files")
+            raise RuntimeError("the AI editor couldn't build a shot list")
         plan["shots"] = shots
+        chosen = p.get("look") or "auto"
+        plan["look"] = chosen if chosen in scenes.STYLES else plan.get("look") if plan.get("look") in scenes.STYLES else "kinetic"
         _upd(pid, plan=plan)
         return plan
 
@@ -294,15 +327,20 @@ class Editor:
         work.mkdir()
         names = {f["name"]: f for f in p["files"]}
         cfg = db.settings()
+        scene_ix = [k for k, s in enumerate(plan["shots"]) if not s.get("file")]
+        has_foot = len(scene_ix) < len(plan["shots"])
+        # all scenes and a vertical/square format: draw them natively in that shape (no blurred-bars reframe)
+        native = not has_foot and p.get("aspect") in ("9:16", "1:1")
+        size = {"9:16": (1080, 1920), "1:1": (1080, 1080)}[p["aspect"]] if native else (1920, 1080)
         # motion graphics in one batch
         _stage(pid, "Motion graphics", 45)
         jobs = []
-        if plan.get("intro_title"):
+        if plan.get("intro_title") and has_foot and plan["shots"][0].get("file"):
             jobs.append(("TitleReveal", {"title": plan["title"], "seconds": 3.5}, work / "mg_title.mov"))
         for k, s in enumerate(plan["shots"]):
-            if s.get("card"):
+            if s.get("card") and s.get("file"):
                 jobs.append(("LowerThird", {"who": p.get("name") or "", "text": s["card"], "seconds": 3.5}, work / f"mg_{k}.mov"))
-        if plan.get("end_card"):
+        if plan.get("end_card") and has_foot:
             jobs.append(("EndCard", {"line": plan.get("end_line") or plan["title"], "channelName": p.get("name") or "",
                                      "seconds": 6}, work / "mg_end.mov"))
         mo = {Path(o).name: Path(o) for o in await asyncio.to_thread(longform.motion_batch, jobs, work)}
@@ -313,10 +351,21 @@ class Editor:
             track = {"path": str(d / "files" / plan["music"]), "id": "upload", "duration": probe(d / "files" / plan["music"])["duration"]}
         elif plan.get("music") == "auto" and plan.get("music_mood") != "none":
             track = music_mod.pick(plan.get("music_mood") or "hype")
+        made = await self._scenes(pid, p, plan, scene_ix, size, work, cfg) if scene_ix else {}
         mpos = 0.0
         parts = []
         for k, s in enumerate(plan["shots"]):
-            _stage(pid, f"Rendering shot {k + 1}/{len(plan['shots'])}", 48 + 40 * k / len(plan["shots"]))
+            _stage(pid, f"Rendering shot {k + 1}/{len(plan['shots'])}", 70 + 18 * k / len(plan["shots"]))
+            if not s.get("file"):                          # generated scene: its video + voiceover + music
+                video, voice = made[k]
+                dur = probe(video)["duration"]
+                music = (track["path"], mpos, 0.16 if voice else 0.7) if track else None
+                if track:
+                    mpos = (mpos + dur) % max(30, (track.get("duration") or 180) - 10)
+                out = work / f"p{k:03d}.mp4"
+                await asyncio.to_thread(_scene_part, video, voice, music, out)
+                parts.append(out)
+                continue
             src = d / "files" / s["file"]
             a, b = s["in_t"], s["out_t"]
             if names[s["file"]]["kind"] == "image":           # still image -> slow push-in clip
@@ -339,7 +388,7 @@ class Editor:
             if not s.get("keep_audio", True):
                 fx["mute"] = True
             parts.append(out)
-        if plan.get("end_card") and "mg_end.mov" in mo:
+        if plan.get("end_card") and "mg_end.mov" in mo and plan["shots"][-1].get("file"):
             still = await asyncio.to_thread(frame, parts[-1], max(0, probe(parts[-1])["duration"] - 0.5), work / "still.jpg", 1920)
             op = work / "p999.mp4"
             await asyncio.to_thread(longform.still, still, op, None, 0, "", mo["mg_end.mov"])
@@ -348,7 +397,7 @@ class Editor:
         final16 = work / "final16.mp4"
         await asyncio.to_thread(longform.concat_xfade, parts, final16)
         final = d / f"edit_v{len(p.get('history') or []) + 1}.mp4"
-        if p.get("aspect") in ("9:16", "1:1"):
+        if p.get("aspect") in ("9:16", "1:1") and not native:
             _stage(pid, f"Reframing to {p['aspect']}", 94)
             await asyncio.to_thread(_reframe, final16, final, p["aspect"])
         else:
@@ -360,8 +409,44 @@ class Editor:
         shutil.rmtree(work, ignore_errors=True)
         return final, prev, thumb
 
+    async def _scenes(self, pid, p, plan, idx, size, work, cfg):
+        """Voiceover, AI images and the drawn scenes for the generated shots. Returns {shot index: (video, voice)}."""
+        look = plan.get("look") or "kinetic"
+        shots = [dict(plan["shots"][k], index=n, seconds=plan["shots"][k]["out_t"]) for n, k in enumerate(idx)]
+        voices = {}
+        lines = [(n, s["narration"].strip()) for n, s in enumerate(shots) if p.get("voiceover", True) and (s.get("narration") or "").strip()]
+        if lines:
+            _stage(pid, "Recording the voiceover", 50)
+            try:
+                durs = await asyncio.to_thread(longform.speak_many, [(t, work / f"vo{n}.wav") for n, t in lines], cfg)
+                for (n, _), dur in zip(lines, durs):
+                    voices[n] = (work / f"vo{n}.wav", dur)
+            except Exception as e:
+                log(f"editor: voiceover failed, continuing with captions only: {str(e)[:200]}", "warn")
+        for n, s in enumerate(shots):
+            v = voices.get(n)
+            if v:
+                s["seconds"] = max(s["seconds"], v[1] + 0.7)        # the scene lasts as long as its line
+                s["vo"] = (0.25, 0.25 + v[1])
+            elif s.get("narration"):
+                s["vo"] = (0.2, s["seconds"] - 0.3)                 # captions only
+        (work / "public").mkdir(exist_ok=True)
+        aspect = {(1080, 1920): "9:16", (1080, 1080): "1:1"}.get(tuple(size), "16:9")
+        if scenes.STYLES.get(look, ("", "", False))[2] or any(s.get("images") for s in shots):
+            _stage(pid, "Generating images", 55)
+            for n, s in enumerate(shots):
+                prompts = (s.get("images") or [s["scene"][:600]])[:3]
+                s["images"] = await asyncio.to_thread(scenes.gen_images, prompts, look, aspect, work / "public", f"s{n}")
+        ctx = {"prompt": p.get("prompt") or "", "guide": p.get("guide") or ""}
+        vids = await asyncio.to_thread(scenes.render, shots, look, ctx, size, work, cfg, lambda m: _stage(pid, m, 62))
+        return {k: (vids[n], voices[n][0] if n in voices else None) for n, k in enumerate(idx)}
+
     async def process(self, pid):
         _upd(pid, status="ingesting", error=None)
+        if db.find_one("eprojects", {"id": pid}).get("in_s3"):
+            _stage(pid, "Bringing your files back from storage", 2)
+            await asyncio.to_thread(storage.get_dir, pdir(pid))
+            _upd(pid, in_s3=False)
         await self.ingest(pid)
         _upd(pid, status="planning")
         plan = await self.plan(pid)
@@ -374,8 +459,8 @@ class Editor:
             p0 = db.find_one("eprojects", {"id": pid})
             qa = await self.director._qa(final, dur, [], final.parent,
                                          f"This is an edit the user asked for: \"{p0.get('prompt')}\" ({p0.get('aspect')}, about "
-                                         f"{p0.get('length')} s) from their own footage. Judge it against that request, not as "
-                                         f"a long YouTube video; a facecam in their footage is fine.")
+                                         f"{p0.get('length')} s), from their footage and/or scenes generated from scratch. Judge it "
+                                         f"against that request, not as a long YouTube video; a facecam in their footage is fine.")
         except Exception as e:
             log(f"editor: QA skipped: {e}", "warn")
         p = db.find_one("eprojects", {"id": pid})
@@ -384,6 +469,51 @@ class Editor:
         _upd(pid, status="done", render_path=str(final), preview_path=str(prev), thumb_path=str(thumb), qa=qa,
              history=hist, stage="Done", progress=100, feedback=None)
         log(f"editor: project #{pid} rendered ({longform.ts(dur)})")
+
+
+def offload_idle():
+    """Move finished projects nobody touched for a day to S3 (sooner when the disk is over 80% full). The
+    thumbnail stays on disk for the list; videos play from S3 links; a new run brings the files back."""
+    if not storage.enabled():
+        return
+    idle = 3600 if storage.disk_used() > 0.8 else 86400
+    for p in db.find("eprojects", {"in_s3": {"$ne": True}, "status": {"$in": ["done", "failed", "draft"]},
+                                   "updated_at": {"$lt": time.time() - idle}}, fields=["id", "name"]):
+        d = pdir(p["id"])
+        shutil.rmtree(d / "work", ignore_errors=True)
+        n = storage.put_dir(d, keep=lambda f: f.name == "thumb.jpg")
+        db.update("eprojects", {"id": p["id"]}, in_s3=True)       # not _upd: keeps updated_at
+        if n:
+            log(f"editor: moved project #{p['id']} to S3 ({n / 1e9:.2f} GB)")
+
+
+def _scene_part(video, voice, music, out):
+    """A generated scene as a finished part: its video + the voiceover (from 0.25 s) + music under it, in the
+    same format as the footage parts (H.264, AAC 48 kHz stereo) so the transitions can join them."""
+    dur = probe(video)["duration"]
+    cmd = [FFMPEG, "-y", "-hide_banner", "-loglevel", "error", "-i", str(video)]
+    chains, mix, n = [], [], 1
+    if voice:
+        cmd += ["-i", str(voice)]
+        chains.append(f"[{n}:a]aresample=48000,aformat=channel_layouts=stereo,adelay=250:all=1[vo]")
+        mix.append("[vo]")
+        n += 1
+    if music:
+        path, start, vol = music
+        cmd += ["-ss", f"{start:.2f}", "-i", str(path)]
+        chains.append(f"[{n}:a]aresample=48000,aformat=channel_layouts=stereo,volume={vol}[mu]")
+        mix.append("[mu]")
+        n += 1
+    if not mix:
+        cmd += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
+        chains.append(f"[{n}:a]anull[a]")
+    elif len(mix) == 1:
+        chains.append(f"{mix[0]}apad[a]")
+    else:
+        chains.append(f"{''.join(mix)}amix=inputs={len(mix)}:duration=longest:normalize=0,apad[a]")
+    cmd += ["-filter_complex", ";".join(chains), "-map", "0:v", "-map", "[a]", "-t", f"{dur:.3f}", "-r", "30",
+            *longform._venc(), *longform.AUD, str(out)]
+    run(cmd, timeout=1800)
 
 
 def _cut_rate(path, dur):

@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import auth, db, events, publisher
+from . import auth, db, events, publisher, storage
 from .config import DATA, DEFAULT_SETTINGS
 from .director import Director, panel as director_panel
 from .editor import Editor, kind_of, pdir, safe_name
@@ -470,14 +470,15 @@ async def rescore():
 # ---------------------------------------------------------------- Editor (your footage -> AI edit)
 def _eview(p):
     p = dict(p)
+    s3 = p.get("in_s3") and storage.enabled()
+    # on disk -> /media link; moved to S3 -> signed S3 link
+    link = lambda f: media_url(f) if f and Path(f).exists() else storage.url(f) if f and s3 else None
     for k in ("render_path", "preview_path", "thumb_path"):
-        p[k.replace("_path", "_url")] = media_url(p[k]) if p.get(k) and Path(p[k]).exists() else None
-    p["history"] = [{**h, "url": media_url(h["render_path"]) if Path(h["render_path"]).exists() else None,
-                     "preview_url": media_url(h["preview_path"]) if h.get("preview_path") and Path(h["preview_path"]).exists() else None}
+        p[k.replace("_path", "_url")] = link(p.get(k))
+    p["history"] = [{**h, "url": link(h["render_path"]), "preview_url": link(h.get("preview_path"))}
                     for h in (p.get("history") or [])]
     for f in p.get("files") or []:
-        fp = pdir(p["id"]) / "files" / f["name"]
-        f["url"] = media_url(fp) if fp.exists() else None
+        f["url"] = link(pdir(p["id"]) / "files" / f["name"])
     p["notes"] = {k: {kk: vv for kk, vv in v.items() if kk != "words"} for k, v in (p.get("notes") or {}).items()}
     return p
 
@@ -495,6 +496,8 @@ class EProjectIn(BaseModel):
     prompt: str | None = None
     aspect: str | None = None
     length: int | None = None
+    look: str | None = None
+    voiceover: bool | None = None
 
 
 @app.post("/api/editor")
@@ -565,7 +568,7 @@ def editor_file_delete(pid: int, name: str):
     p = db.find_one("eprojects", {"id": pid})
     if not p:
         raise HTTPException(404)
-    (pdir(pid) / "files" / safe_name(name)).unlink(missing_ok=True)
+    storage.delete(pdir(pid) / "files" / safe_name(name))
     db.update("eprojects", {"id": pid}, files=[x for x in (p.get("files") or []) if x["name"] != name],
               notes={k: v for k, v in (p.get("notes") or {}).items() if k != name}, updated_at=time.time())
     return {"ok": True}
@@ -580,8 +583,6 @@ def editor_run(pid: int, f: FeedbackIn):
     p = db.find_one("eprojects", {"id": pid})
     if not p:
         raise HTTPException(404)
-    if not any(x["kind"] in ("footage", "image") for x in p.get("files") or []):
-        raise HTTPException(400, "add some footage first")
     if not (p.get("prompt") or "").strip():
         raise HTTPException(400, "tell the AI what to make first")
     if p["status"] in EBUSY:
@@ -594,11 +595,10 @@ def editor_run(pid: int, f: FeedbackIn):
 
 @app.delete("/api/editor/{pid}")
 def editor_delete(pid: int):
-    import shutil
     p = db.find_one("eprojects", {"id": pid})
     if p and p["status"] in EBUSY:     # the worker would recreate the folder and leave orphan files
         raise HTTPException(400, "still editing; wait until it finishes")
-    shutil.rmtree(pdir(pid), ignore_errors=True)
+    storage.delete_dir(pdir(pid))                 # disk and S3
     db.delete("eprojects", {"id": pid})
     return {"ok": True}
 

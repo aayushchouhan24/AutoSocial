@@ -525,6 +525,10 @@ let EPID = null, ETIMER = null;
 const EKINDS = ["footage", "reference", "image", "music", "font", "other"];
 const fmtSize = b => b > 1e9 ? (b / 1e9).toFixed(1) + " GB" : b > 1e6 ? (b / 1e6).toFixed(0) + " MB" : (b / 1e3).toFixed(0) + " KB";
 const EBUSY = ["queued", "ingesting", "planning", "rendering"];
+// keep in sync with STYLES in autosocial/scenes.py
+const ELOOKS = [["auto", "AI picks"], ["stickman", "Stickman"], ["minecraft", "Minecraft-style voxel"], ["roblox", "Roblox-style blocky"],
+  ["cartoon", "Flat cartoon"], ["kinetic", "Kinetic text"], ["infographic", "Infographic"], ["product", "Product launch"],
+  ["cinematic", "Cinematic (AI images)"], ["anime", "Anime (AI images)"], ["documentary", "Documentary (AI images)"]];
 
 function uploadFile(pid, file, kind, onp) {
   return new Promise((ok, bad) => {
@@ -567,7 +571,7 @@ async function loadEditor() {
       <button class="btn sm danger" id="e-delete">Delete project</button></div>
     <div class="editor-grid">
       <div>
-        <div class="card"><div class="estep"><span>1</span><div><h2>Footage, references and assets</h2><p class="muted sm">Videos, images, music and fonts. Set each file's type; mark style examples as "reference".</p></div></div>
+        <div class="card"><div class="estep"><span>1</span><div><h2>Footage, references and assets</h2><p class="muted sm">Optional: with no footage the AI makes the whole video from scratch. Videos, images, music and fonts; mark style examples as "reference".</p></div></div>
           <label class="edrop" id="e-drop"><input type="file" id="e-files" multiple hidden>
             <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
             <b>Drop files here</b><span class="muted sm">or click to choose</span></label>
@@ -585,6 +589,8 @@ async function loadEditor() {
         <div class="card"><div class="estep"><span>3</span><div><h2>What should the AI make?</h2></div></div>
           <textarea class="input efull" id="e-prompt" rows="7" placeholder="e.g. A 45 second hype edit of the best kills, synced to the music, big text on every kill. Or: a 10 minute story video of this stream with chapters.">${esc(p.prompt || "")}</textarea>
           <div class="eopts">
+            <div><label class="label" for="e-look">Style</label><select class="input efull" id="e-look">${ELOOKS.map(([k, t]) => `<option value="${k}" ${k === (p.look || "auto") ? "selected" : ""}>${t}</option>`).join("")}</select></div>
+            <div><label class="label" for="e-voice">Voiceover</label><label class="sm" style="display:flex;gap:8px;align-items:center;height:34px"><span class="switch"><input type="checkbox" id="e-voice" ${p.voiceover !== false ? "checked" : ""}><span></span></span> AI narrator</label></div>
             <div><label class="label" for="e-aspect">Format</label><select class="input efull" id="e-aspect">${[["16:9", "16:9 landscape"], ["9:16", "9:16 vertical"], ["1:1", "1:1 square"]].map(([a, t]) => `<option value="${a}" ${a === p.aspect ? "selected" : ""}>${t}</option>`).join("")}</select></div>
             <div><label class="label" for="e-length">Length (seconds)</label><input class="input efull" id="e-length" type="number" min="5" value="${p.length || 60}"></div>
           </div>
@@ -607,8 +613,9 @@ async function loadEditor() {
     </div>`;
   const save = async () => api(`/api/editor/${EPID}`, { method: "PATCH", body: {
     name: $("#e-name").value, prompt: $("#e-prompt").value, guide: $("#e-guide").value,
-    links: $("#e-links").value.split("\n"), aspect: $("#e-aspect").value, length: +$("#e-length").value } });
-  ["#e-name", "#e-prompt", "#e-guide", "#e-links", "#e-aspect", "#e-length"].forEach(s => $(s).onchange = save);
+    links: $("#e-links").value.split("\n"), aspect: $("#e-aspect").value, length: +$("#e-length").value,
+    look: $("#e-look").value, voiceover: $("#e-voice").checked } });
+  ["#e-name", "#e-prompt", "#e-guide", "#e-links", "#e-aspect", "#e-length", "#e-look", "#e-voice"].forEach(s => $(s).onchange = save);
   $("#e-back").onclick = () => { EPID = null; loadEditor(); };
   $("#e-delete").onclick = async () => { if (!confirm("Delete this project and all its files?")) return; await api(`/api/editor/${EPID}`, { method: "DELETE" }); EPID = null; loadEditor(); };
   const up = async list => {
