@@ -18,6 +18,7 @@ from .judge import ask
 
 MOTION_DIR = Path(__file__).resolve().parent.parent / "motion"
 IMAGE_MODEL, IMAGE_REGION = "stability.sd3-5-large-v1:0", "us-west-2"
+_denied = set()                    # models this account was refused (cleared on restart)
 
 # look -> (label, how to draw it, needs AI images)
 STYLES = {
@@ -134,7 +135,10 @@ def write_scene(shot, look, ctx, size, cfg, error=None, prev=None):
 
 
 def gen_images(prompts, look, aspect, out_dir: Path, tag):
-    """AI stills (Stable Diffusion 3.5 Large, ~$0.08 each). Returns the file names that worked."""
+    """AI stills (Stable Diffusion 3.5 Large, ~$0.08 each). Returns the file names that worked; none when the
+    account was refused access earlier in this run of the app (the scenes are then drawn instead)."""
+    if IMAGE_MODEL in _denied:
+        return []
     import boto3
     client = boto3.client("bedrock-runtime", region_name=IMAGE_REGION)
     prefix = {"anime": "anime key visual, cel shading, detailed, ", "cinematic": "cinematic film still, 35mm, dramatic lighting, ",
@@ -151,6 +155,9 @@ def gen_images(prompts, look, aspect, out_dir: Path, tag):
             names.append(name)
         except Exception as e:
             log(f"editor: image {i + 1} for scene {tag} failed: {str(e)[:200]}", "warn")
+            if "AccessDenied" in type(e).__name__ or "AccessDenied" in str(e):
+                _denied.add(IMAGE_MODEL)   # account can't use the model (e.g. no payment method): stop asking
+                break
     return names
 
 
