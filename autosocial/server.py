@@ -286,6 +286,8 @@ def autopilot():
     q = sorted(q, key=lambda r: (-r["rank"], -r["created_at"]))[:20]
     for r in q:
         r["thumb_url"] = (media_url(r["thumb_path"]) + f"?v={int(r['updated_at'] or 0)}") if r.get("thumb_path") else None
+        r["video_url"] = media_url(r["render_path"]) if r.get("render_path") else None
+        r.pop("render_path", None)
         r.pop("virality", None)
         r.pop("judge", None)
     return {"on": bool(cfg["auto_approve"]), "min_score": cfg["auto_approve_min_virality_twitch"], "min_score_yt": cfg["auto_approve_min_virality_yt"],

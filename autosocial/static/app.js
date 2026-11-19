@@ -284,27 +284,51 @@ async function loadMoments() {
 }
 
 // ---------------------------------------------------------------- schedule
-function autopilotHtml(ap) {
-  const slots = ap.accounts.map(a => `<div class="acc"><div class="pf">${PF[a.platform]}</div>
+let QVIEW = "queue";
+function qRow(m, accs, i, below) {
+  const sc = m.rank ?? m.virality?.virality_score;
+  const opts = accs.map(a => `<option value="${a.id}">${PF[a.platform] || a.platform} ${esc(a.name)}</option>`).join("");
+  return `<div class="post qrow">
+      ${m.thumb_url ? `<img class="thumb" src="${m.thumb_url}" alt="" ${m.video_url ? `data-qplay="${m.video_url}" style="cursor:pointer" title="Play"` : ""}>` : `<div class="thumb"></div>`}
+      <div style="min-width:0"><div class="t">${i === 0 && !below ? `<span class="badge solid">Next</span> ` : ""}${esc(m.title || "#" + m.id)}</div>
+        <div class="muted sm">${esc(m.channel)} · ${ago(m.created_at)}${below && m.error ? ` · <span title="${esc(m.error)}">${esc(m.error.slice(0, 90))}</span>` : ""}</div></div>
+      ${sc != null ? `<span class="badge ${sc >= 80 ? "ok" : sc >= 60 ? "info" : "warn"}">score ${Math.round(sc)}</span>` : "<span></span>"}
+      <select class="input sm" data-qacc="${m.id}" style="height:28px;max-width:190px">${opts}</select>
+      <div class="row" style="justify-content:flex-end;gap:6px">${m.video_url ? `<button class="btn sm ghost" data-qplay="${m.video_url}">Watch</button>` : ""}<button class="btn sm outline" data-qpost="${m.id}">Post</button></div></div>`;
+}
+function autopilotHtml(ap, below) {
+  const accs = ap.accounts;
+  const slots = accs.map(a => `<div class="acc"><div class="pf">${PF[a.platform]}</div>
       <div style="min-width:0"><div style="font-weight:500">${esc(a.name)}</div><div class="muted sm">${a.next.length ? "Next posts at " + a.next.map(t => `${dayLabel(t) === "Today" ? "" : dayLabel(t) + " "}${hm(t)}`).join(", ") : "Posts as soon as a clip is ready"}</div></div>
       <span class="badge ok">on</span></div>`).join("") || `<div class="acc"><div></div><div class="muted">No posting accounts enabled. Connect one in Accounts.</div></div>`;
-  const q = ap.queue.map((m, i) => `<div class="post">
-      ${m.thumb_url ? `<img class="thumb" src="${m.thumb_url}" alt="">` : `<div class="thumb"></div>`}
-      <div style="min-width:0"><div class="t">${i === 0 ? `<span class="badge solid">Next</span> ` : ""}${esc(m.title || "#" + m.id)}</div>
-        <div class="muted sm">${esc(m.channel)} · ${ago(m.created_at)}</div></div>
-      <span class="badge ${m.rank >= 80 ? "ok" : m.rank >= 60 ? "info" : "warn"}">score ${m.rank}</span><span></span>
-      <div class="row" style="justify-content:flex-end"><button class="btn sm outline" data-postnow="${m.id}">Post now</button></div></div>`).join("");
+  const list = QVIEW === "queue" ? ap.queue : below;
+  const rows = list.map((m, i) => qRow(m, accs, i, QVIEW !== "queue")).join("");
   return `<div class="card">
       <div class="card-head"><h2>Autopilot ${ap.on ? `<span class="badge ok">on</span>` : `<span class="badge">off</span>`}</h2>
         <span class="muted sm">${ap.on ? `Clips scoring ${ap.min_score}+ (Twitch) or ${ap.min_score_yt}+ (YouTube) are approved automatically. At each posting time the best clip from the last ${ap.max_age_h}h is posted.` : "Turn it on in Settings → Autopilot to post without approval."}</span></div>
       <div class="card flush" style="margin:0">${slots}</div></div>
-    <div class="day"><h2>Up next · ${ap.queue.length} queued, best first</h2><div class="card flush">${q || `<div class="post"><div></div><div class="muted">Queue is empty. New clips land here as they're approved.</div></div>`}</div></div>`;
+    <div class="day"><div class="toolbar" style="margin-bottom:8px"><div class="seg" id="qview">
+        <button data-q="queue" class="${QVIEW === "queue" ? "on" : ""}">Up next (${ap.queue.length})</button>
+        <button data-q="below" class="${QVIEW === "below" ? "on" : ""}">Below the bar / rejected (${below.length})</button></div>
+        <span class="muted sm">Pick an account and Post to send any clip there right now. Click a thumbnail to watch it.</span></div>
+      <div id="qplayer"></div>
+      <div class="card flush">${rows || `<div class="post"><div></div><div class="muted">${QVIEW === "queue" ? "Queue is empty. New clips land here as they're approved." : "No rejected clips with a video right now (they're kept 6 hours)."}</div></div>`}</div></div>`;
 }
 
 async function loadSchedule() {
-  const [rows, ap] = await Promise.all([api("/api/posts"), api("/api/autopilot")]);
-  const head = autopilotHtml(ap);
-  const bindQ = () => $$("[data-postnow]").forEach(b => b.onclick = async () => { b.disabled = true; await api(`/api/moments/${b.dataset.postnow}/post_now`, { method: "POST" }); toast("Posting now."); loadSchedule(); });
+  const [rows, ap, rej] = await Promise.all([api("/api/posts"), api("/api/autopilot"), api("/api/moments?status=rejected&limit=80")]);
+  const below = rej.filter(m => m.video_url);
+  const head = autopilotHtml(ap, below);
+  const bindQ = () => {
+    $$("#qview button").forEach(b => b.onclick = () => { QVIEW = b.dataset.q; loadSchedule(); });
+    $$("[data-qplay]").forEach(el => el.onclick = () => { $("#qplayer").innerHTML = `<div class="card" style="max-width:360px"><video src="${el.dataset.qplay}" controls autoplay style="width:100%;aspect-ratio:9/16;background:#000"></video></div>`; $("#qplayer").scrollIntoView({ behavior: "smooth", block: "center" }); });
+    $$("[data-qpost]").forEach(b => b.onclick = async () => {
+      const sel = $(`[data-qacc="${b.dataset.qpost}"]`), name = sel.options[sel.selectedIndex].text;
+      if (!confirm(`Post this clip to ${name} now?`)) return;
+      b.disabled = true; b.textContent = "Posting...";
+      try { await api(`/api/moments/${b.dataset.qpost}/post_to/${sel.value}`, { method: "POST" }); toast(`Posting to ${name}.`); } finally { loadSchedule(); }
+    });
+  };
   if (!rows.length) { $("#schedule").innerHTML = head + `<div class="empty"><b>No posts yet</b>Posted clips show up here.</div>`; bindQ(); return; }
   const upcoming = rows.filter(p => p.status === "scheduled" || p.status === "posting").sort((a, b) => a.scheduled_at - b.scheduled_at);
   const past = rows.filter(p => !(p.status === "scheduled" || p.status === "posting"));
@@ -353,12 +377,17 @@ function dvideoCard(v) {
     : poster ? `<img class="dstory-img" src="${poster}" alt="" loading="lazy">` : `<div class="dseg-ph"></div>`;
   const story = (p.items || []).map((it, i) => {
     const x = iv[i] || {}, done = parts.get(i);
+    const ed = ((p.edit || {}).items || []).find(e => e.segment_id === it.segment_id);
+    const edl = ed ? [ed.captions ? "captions" : "", ed.zooms.length ? `${ed.zooms.length} zoom${ed.zooms.length > 1 ? "s" : ""}` : "",
+      ...ed.popups.map(q => `pop-up “${q.text}”`), ...ed.sfx.map(h => h.kind), ed.music !== "none" ? `${ed.music} music` : ""].filter(Boolean).join(" · ") : "";
     return `<div class="dstory">
       <div>${play(x.video_url, x.thumb_url, "source")}</div>
       <div style="min-width:0;display:grid;gap:3px">
         <div class="sm"><b>${i + 1}. ${esc(it.chapter)}</b> <span class="muted xs">${esc(x.channel || "")} · ${fmtDur(it.out_t - it.in_t)}${it.mode === "voiceover" ? " · voiceover" : ""}</span></div>
-        <div class="sm">“${esc(it.narration)}”${vv["i" + i] ? ` <a class="xs" href="${vv["i" + i]}" target="_blank">hear it</a>` : ""}</div>
+        ${it.card ? `<div class="sm">Card: <b>${esc(it.card)}</b></div>` : ""}
+        <div class="sm">${it.narration ? `Voice: “${esc(it.narration)}”` : `<span class="muted xs">no voice, the streamer's audio carries it</span>`}${vv["i" + i] ? ` <a class="xs" href="${vv["i" + i]}" target="_blank">hear it</a>` : ""}</div>
         ${x.summary ? `<div class="muted xs">${esc(x.summary)}</div>` : ""}
+        ${edl ? `<div class="xs" style="color:var(--info)">Edit: ${esc(edl)}</div>` : ""}
         <div class="row xs" style="gap:8px">${done ? `<a href="${done.url}" target="_blank" class="badge ok">▶ rendered chapter (${fmtDur(done.dur)})</a>` : ""}${x.url ? `<a href="${esc(x.url)}" target="_blank" rel="noopener">original</a>` : ""}</div>
       </div></div>`;
   }).join("");
@@ -387,6 +416,7 @@ function dvideoCard(v) {
         <div class="sm"><b>Cold open:</b> “${esc(p.hook || "")}”${vv.hook ? ` <a class="xs" href="${vv.hook}" target="_blank">hear it</a>` : ""}${cold ? ` <a class="badge ok xs" href="${cold.url}" target="_blank">▶ rendered</a>` : ""}</div>
         <div class="dstory-list">${story}</div>
         <div class="sm"><b>Outro:</b> “${esc(p.outro || "")}”</div>
+        ${(v.music || []).length ? `<div class="muted xs" style="margin-top:6px">Music: ${v.music.map(m => `<a href="${esc(m.url)}" target="_blank">${esc(m.title)}</a>`).join(", ")} (NCS, credited in the description)</div>` : ""}
         ${r ? `<div class="vpanel" style="margin-top:10px"><div class="muted xs" style="margin-bottom:6px">What the critic said about the plan</div><div class="vbars">${bars}</div>${(r.issues || []).length ? `<ul class="issues">${r.issues.map(i => `<li>${esc(i)}</li>`).join("")}</ul>` : ""}</div>` : ""}
       </div>
     </div></div>`;
@@ -642,7 +672,13 @@ const SMETA = [
     ["dir_min_segment_score", "Min moment score", "Footage scoring below this is dropped"], ["dir_twitch_min_views", "Min Twitch clip views", "Your watched channels: any"],
     ["dir_youtube_scans_per_day", "Past streams watched per day", "Twitch VODs, YouTube streams and gameplay: transcribed, summarised and mined for footage"],
     ["dir_scan_hours", "Hours transcribed per stream", "Its most active parts. More = better ideas, slower"],
-    ["dir_voice", "Narrator voice", "AWS Polly voice (Matthew, Stephen, Ruth, Danielle...)"],
+    ["dir_voices", "Channel voices", "channel | engine | voice file | speed | pitch, comma separated. Engines: qwen-clone, chatterbox, chatterbox-turbo, qwen, polly"],
+    ["dir_voice_engine", "Narrator engine", "chatterbox-turbo (clones the narrator voice, most natural), chatterbox, qwen (voice described in words) or polly"],
+    ["dir_voice_emotion", "Narrator emotion", "0 flat to 1 very expressive (chatterbox)"],
+    ["dir_voice_instruct", "Narrator voice description", "Used by the qwen engine"],
+    ["dir_voice_ref", "Narrator voice file", "A clean 10-20 s wav to clone. Empty = data/voices/narrator.wav"],
+    ["dir_voice", "Polly voice", "Only for the polly engine"],
+    ["dir_captions", "Captions in long videos", "Off by default: GTA 6 shows its own subtitles"],
     ["dir_make_shorts", "Also make Shorts", ""], ["dir_short_min_score", "Short at moment score", ""]]],
 ];
 async function loadSettings() {

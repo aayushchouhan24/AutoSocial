@@ -168,7 +168,18 @@ DEFAULT_SETTINGS = {
     "dir_twitch_min_views": 1500,    # Twitch clips need this many views (your watched channels: any)
     "dir_youtube_scans_per_day": 24, # past streams/VODs/gameplay videos watched (transcribed + scouted) per day
     "dir_scan_hours": 4,             # hours of each stream transcribed: its most active parts
-    "dir_voice": "Matthew",          # AWS Polly voice for the narration
+    "dir_voice_engine": "chatterbox",  # chatterbox-turbo | chatterbox | qwen | polly (open-source ones run on the GPU)
+    "dir_voice_ref": "",             # narrator voice to clone (wav); empty = data/voices/narrator.wav
+    "dir_voice_instruct": "Energetic young American male gaming YouTuber, playful and a bit sarcastic, natural pauses",
+    "dir_voice_emotion": 0.7,        # chatterbox: 0 flat ... 1 very expressive
+    "dir_voice_tempo": 1.0,          # default narrator speed
+    # each YouTube channel its own narrator: channel | engine | voice file in data/voices | speed | pitch (semitones)
+    # channel | engine | voice file in data/voices (empty = engine's own voice) | speed | pitch | emotion | pacing (cfg)
+    "dir_voices": ["Virtual Replay | chatterbox | | 0.75 | 0 | 0.7 | 0.35",
+                   "GTA6 Moments | chatterbox | | 1.0 | 0 | 0.55 | 0.22",
+                   "Call Of Gamerz | chatterbox | | 0.75 | 0 | 0.7 | 0.35"],
+    "dir_voice": "Matthew",          # AWS Polly voice (only when the engine is polly)
+    "dir_captions": False,           # word captions in long videos (off: GTA shows its own subtitles)
     "dir_make_shorts": True,         # strong standalone moments also become Shorts
     "dir_short_min_score": 62,
 }

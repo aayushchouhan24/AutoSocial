@@ -78,6 +78,68 @@ def speak(text: str, out: Path, voice="Matthew") -> float:
     raise RuntimeError(f"voiceover failed (Polly): {last}")
 
 
+TTS_PYTHON = {"qwen": os.getenv("QWEN_TTS_PYTHON", "/home/ubuntu/autosocial/qwentts/bin/python")}
+TTS_DEFAULT_PY = os.getenv("TTS_PYTHON", "/home/ubuntu/autosocial/tts/bin/python")
+VOICES_DIR = ASSETS.parent / "data" / "voices"
+
+
+TTS_PYTHON["qwen-clone"] = TTS_PYTHON["qwen"]
+
+
+def voice_profile(cfg, account_name=None):
+    """Each YouTube channel can have its own narrator: Settings > Director > Channel voices, lines like
+    "Virtual Replay | qwen-clone | F_qwen_friend.wav | 1.0 | -1.5" = channel | engine | voice file in
+    data/voices (its .txt = what is said in it) | speed | pitch in semitones. Others use the default engine."""
+    for row in cfg.get("dir_voices") or []:
+        parts = [x.strip() for x in str(row).split("|")]
+        if len(parts) >= 2 and account_name and parts[0].lower() == account_name.lower():
+            ref = parts[2] if len(parts) > 2 and parts[2] else ""
+            refp = (VOICES_DIR / ref) if ref and not Path(ref).is_absolute() else Path(ref) if ref else None
+            return {"engine": parts[1], "ref": str(refp) if refp else "",
+                    "ref_text": refp.with_suffix(".txt").read_text(encoding="utf8").strip()
+                    if refp and refp.with_suffix(".txt").exists() else "",
+                    "tempo": float(parts[3]) if len(parts) > 3 and parts[3] else 1.0,
+                    "pitch": float(parts[4]) if len(parts) > 4 and parts[4] else 0.0,
+                    "emotion": float(parts[5]) if len(parts) > 5 and parts[5] else float(cfg.get("dir_voice_emotion", 0.7)),
+                    "cfg": float(parts[6]) if len(parts) > 6 and parts[6] else 0.35}
+    eng = str(cfg.get("dir_voice_engine") or "chatterbox-turbo")
+    return {"engine": eng, "ref": str(cfg.get("dir_voice_ref") or ""), "ref_text": "",
+            "tempo": float(cfg.get("dir_voice_tempo", 0.75)), "pitch": 0.0,
+            "emotion": float(cfg.get("dir_voice_emotion", 0.7)), "cfg": 0.35}
+
+
+def speak_many(lines, cfg, account_name=None):
+    """Voice every (text, out_path) of a video in one go with the open-source TTS on the GPU (model loaded once),
+    then apply the voice's speed / pitch (rubberband: natural sound, formants kept). Engines: qwen-clone (the
+    exact voice of a sample, same on every line), chatterbox-turbo, chatterbox, qwen (voice described in
+    words), polly (AWS fallback). Returns durations in seconds."""
+    import json as _json
+    import subprocess as _sp
+    vp = voice_profile(cfg, account_name)
+    eng = vp["engine"]
+    if eng == "polly":
+        return [speak(t, Path(p).with_suffix(".mp3"), cfg.get("dir_voice") or "Matthew") for t, p in lines]
+    if eng == "chatterbox" and not (vp["ref"] and Path(vp["ref"]).is_file()):
+        vp["ref"] = ""                                   # chatterbox's own voice
+    job = {"engine": eng, "ref": vp["ref"], "ref_text": vp["ref_text"], "instruct": cfg.get("dir_voice_instruct") or "",
+           "exaggeration": vp["emotion"], "cfg_weight": vp["cfg"],
+           "lines": [{"text": t, "out": str(p)} for t, p in lines]}
+    r = _sp.run([TTS_PYTHON.get(eng, TTS_DEFAULT_PY), str(Path(__file__).with_name("tts_worker.py"))],
+                input=_json.dumps(job), capture_output=True, text=True, timeout=3600)
+    out = [l for l in r.stdout.splitlines() if l.startswith("{")]
+    if r.returncode != 0 or not out:
+        raise RuntimeError(f"voiceover failed ({eng}): {(r.stderr or r.stdout)[-500:]}")
+    durs = _json.loads(out[-1])["durations"]
+    if abs(vp["tempo"] - 1) > 0.01 or abs(vp["pitch"]) > 0.01:
+        af = f"rubberband=tempo={vp['tempo']}:pitch={2 ** (vp['pitch'] / 12):.5f}:formant=preserved"
+        for i, (_, p) in enumerate(lines):
+            tmp = Path(p).with_name(Path(p).stem + "_fx.wav")
+            run(FF + ["-i", str(p), "-af", af, str(tmp)])
+            tmp.replace(p)
+            durs[i] = probe(p)["duration"]
+    return durs
+
+
 def voice_ok(voice="Matthew"):
     try:
         import boto3
@@ -87,11 +149,69 @@ def voice_ok(voice="Matthew"):
         return False
 
 
+# ---------------------------------------------------------------- captions (16:9)
+def captions_ass(words, a, b, out: Path, max_words=3):
+    """Word-by-word captions for the streamer's speech in [a, b] (seconds in the source), as an .ass file
+    timed from 0. 1-3 words on screen, the word being said in yellow."""
+    ws = [w for w in words if w.get("w") and a - 0.05 <= w["s"] < b - 0.1]
+    if not ws:
+        return None
+
+    def t(x):
+        x = max(0.0, x)
+        return f"{int(x // 3600)}:{int(x % 3600 // 60):02d}:{x % 60:05.2f}"
+
+    def clean(s):
+        return s.replace("{", "(").replace("}", ")").replace("\\", "").upper()
+
+    chunks, cur = [], []
+    for w in ws:
+        if cur and (len(cur) >= max_words or w["s"] - cur[-1]["e"] > 0.45 or w["s"] - cur[0]["s"] > 1.6):
+            chunks.append(cur)
+            cur = []
+        cur.append(w)
+    if cur:
+        chunks.append(cur)
+    chunks = [c for c in chunks if len(c) > 1 or len(c[0]["w"].strip(".,!?")) > 3]
+    ev = []
+    for ci, ch in enumerate(chunks):
+        end = min(ch[-1]["e"] + 0.25, chunks[ci + 1][0]["s"] if ci + 1 < len(chunks) else ch[-1]["e"] + 0.4)
+        for i, w in enumerate(ch):
+            ws_ = w["s"]
+            we = ch[i + 1]["s"] if i + 1 < len(ch) else end
+            txt = " ".join(("{\\c&H00E6FF&}" + clean(x["w"]) + "{\\c&HFFFFFF&}") if j == i else clean(x["w"])
+                           for j, x in enumerate(ch))
+            ev.append(f"Dialogue: 0,{t(ws_ - a)},{t(we - a)},Cap,,0,0,0,,{txt}")
+    out.write_text("""[Script Info]
+ScriptType: v4.00+
+PlayResX: 1920
+PlayResY: 1080
+WrapStyle: 2
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Cap,Montserrat Black,78,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,0,0,0,0,100,100,1,0,1,7,3,2,120,120,120,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+""" + "\n".join(ev) + "\n", encoding="utf8")
+    return out
+
+
 # ---------------------------------------------------------------- parts
 def part(src: Path, a: float, b: float, out: Path, narr: Path | None = None, narr_len=0.0, narr_at=0.25,
-         chapter: str | None = None, credit: str | None = None, whoosh=True, duck=0.16):
+         chapter: str | None = None, credit: str | None = None, whoosh=True, duck=0.16, fx=None):
     """Render src[a:b] as a 16:9 part. Narration (if any) starts at narr_at with the stream audio ducked
-    under it. If the narration is longer than the footage, the last frame holds."""
+    under it. If the narration is longer than the footage, the last frame holds.
+
+    fx (all times in seconds from the start of this part):
+      ass:    captions .ass file
+      zooms:  [(start, end, cx, cy, scale)] instant punch-ins centred on (cx, cy) in 0-1 frame coordinates
+      popups: [(start, end, text)] big meme text
+      sfx:    [(t, kind, volume)] boom / ding / whoosh / riser
+      music:  (path, offset_in_track, volume) background bed for the whole part
+    """
+    fx = fx or {}
     info = probe(src)
     a = max(0.0, a)
     b = min(b, info["duration"]) if info["duration"] else b
@@ -107,23 +227,61 @@ def part(src: Path, a: float, b: float, out: Path, narr: Path | None = None, nar
         idx += 1
     else:
         sa = "[0:a]"
-    ni = wi = None
+    ni = None
     if narr:
         cmd += ["-i", str(narr)]
         ni, idx = idx, idx + 1
-    wpath = sfx_path("whoosh") if whoosh else None
-    if wpath:
-        cmd += ["-i", str(wpath)]
-        wi, idx = idx, idx + 1
+    sfx_in = []
+    hits = list(fx.get("sfx") or [])
+    if whoosh:
+        hits.insert(0, (0.0, "whoosh", 0.35))
+    for t_, kind, vol in hits:
+        p = sfx_path(kind)
+        if p and 0 <= t_ < total:
+            cmd += ["-i", str(p)]
+            sfx_in.append((idx, t_, vol))
+            idx += 1
+    sti = None
+    if fx.get("sting") and fx["sting"][0]:
+        cmd += ["-ss", f"{fx['sting'][1]:.2f}", "-i", str(fx["sting"][0])]
+        sti, idx = idx, idx + 1
+    mi = None
+    if fx.get("music") and fx["music"][0]:
+        mp, moff, mvol = fx["music"]
+        cmd += ["-ss", f"{moff:.2f}", "-i", str(mp)]
+        mi, idx = idx, idx + 1
 
     v = (f"[0:v]scale={W}:{H}:force_original_aspect_ratio=decrease:flags=lanczos,"
          f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps={FPS},format=yuv420p")
+    if fx.get("crop"):                          # trim the edges where chat boxes / alerts usually sit
+        c = float(fx["crop"])
+        v += f",crop=iw/{c}:ih/{c},scale={W}:{H}:flags=lanczos"
     if hold > 0.05:
         v += f",tpad=stop_mode=clone:stop_duration={hold:.3f}"
-    if chapter:
-        v += (f",drawtext=fontfile='{_font(FONT)}':textfile='{_txt(tmp.with_name(tmp.name + '_ch.txt'), chapter.replace(chr(10), ' '))}':"
-              f"expansion=none:fontsize=58:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=22:x=64:y=64:"
-              f"enable='between(t,0.25,4.2)'")
+    zooms = [z for z in (fx.get("zooms") or []) if z[1] > z[0] and z[0] < total][:4]
+    if zooms:
+        v += f",split={len(zooms) + 1}[zb]" + "".join(f"[z{i}]" for i in range(len(zooms))) + ";"
+        last = "[zb]"
+        for i, (z0, z1, cx, cy, sc) in enumerate(zooms):
+            sc = min(2.2, max(1.1, float(sc)))
+            cw, chh = int(W / sc) // 2 * 2, int(H / sc) // 2 * 2
+            x = int(min(W - cw, max(0, cx * W - cw / 2)))
+            y = int(min(H - chh, max(0, cy * H - chh / 2)))
+            v += f"[z{i}]crop={cw}:{chh}:{x}:{y},scale={W}:{H}:flags=lanczos[zz{i}];"
+            v += f"{last}[zz{i}]overlay=0:0:enable='between(t,{z0:.3f},{z1:.3f})'[zo{i}];"
+            last = f"[zo{i}]"
+        v += f"{last}null"
+    if fx.get("ass"):
+        v += f",ass='{_font(Path(fx['ass']))}':fontsdir='{_font(ASSETS / 'fonts')}'"
+    if chapter:                                 # title card: big, upper third, first ~2.8 s
+        v += "," + _lines(tmp.with_name(f"{tmp.name}_card"), wrap(chapter.upper(), 26, 2), FONT, 84, "white",
+                          "(w-tw)/2", "h*0.09", borderw=9).replace("x=(w-tw)/2:", "enable='between(t,0.12,2.9)':x=(w-tw)/2:")
+    for i, (p0, p1, text) in enumerate(fx.get("popups") or []):
+        if p0 >= total:
+            continue
+        v += "," + _lines(tmp.with_name(f"{tmp.name}_pop{i}"), wrap(str(text).upper(), 22, 3), FONT, 96, "#FFE600",
+                          "(w-tw)/2", "h*0.16", borderw=10).replace(
+            "x=(w-tw)/2:", f"enable='between(t,{p0:.3f},{p1:.3f})':x=(w-tw)/2:")
     if credit:
         v += (f",drawtext=fontfile='{_font(FONT_BOLD)}':textfile='{_txt(tmp.with_name(tmp.name + '_cr.txt'), credit.replace(chr(10), ' '))}':"
               f"expansion=none:fontsize=32:fontcolor=white@0.92:box=1:boxcolor=black@0.45:boxborderw=12:x=w-tw-44:y=h-th-40")
@@ -139,23 +297,38 @@ def part(src: Path, a: float, b: float, out: Path, narr: Path | None = None, nar
         d = int(narr_at * 1000)
         au.append(f"[{ni}:a]aresample=48000,aformat=channel_layouts=stereo,loudnorm=I=-14:TP=-1.5,adelay={d}|{d}[na]")
         mix.append("[na]")
-    if wi is not None:
-        au.append(f"[{wi}:a]aresample=48000,aformat=channel_layouts=stereo,volume=0.35[wa]")
-        mix.append("[wa]")
+    for k, (si, t_, vol) in enumerate(sfx_in):
+        d = int(t_ * 1000)
+        au.append(f"[{si}:a]aresample=48000,aformat=channel_layouts=stereo,volume={vol},adelay={d}|{d}[sx{k}]")
+        mix.append(f"[sx{k}]")
+    if mi is not None:
+        mvol = fx["music"][2]
+        # under narration the music dips further, so the words stay clear
+        mdk = f"{mvol}*(1-0.55*between(t,{n0:.3f},{n1:.3f}))" if narr else f"{mvol}"
+        au.append(f"[{mi}:a]atrim=0:{total:.3f},aresample=48000,aformat=channel_layouts=stereo,loudnorm=I=-20,"
+                  f"volume='{mdk}':eval=frame,afade=t=in:st=0:d=0.6,afade=t=out:st={max(0, total - 0.8):.3f}:d=0.8[mu]")
+        mix.append("[mu]")
+    if sti is not None:                         # a short music sting under the title card
+        au.append(f"[{sti}:a]atrim=0:2.8,aresample=48000,aformat=channel_layouts=stereo,loudnorm=I=-18,volume=0.45,"
+                  f"afade=t=in:st=0:d=0.1,afade=t=out:st=1.8:d=1.0,apad=whole_dur={total:.3f}[st]")
+        mix.append("[st]")
     au.append("".join(mix) + f"amix=inputs={len(mix)}:normalize=0:duration=first,"
               f"afade=t=in:st=0:d=0.15,afade=t=out:st={max(0, total - 0.3):.3f}:d=0.3,alimiter=limit=0.95[a]")
     fc = v + ";" + ";".join(au)
     run(cmd + ["-filter_complex", fc, "-map", "[v]", "-map", "[a]", "-t", f"{total:.3f}", *_venc(), *AUD,
                "-movflags", "+faststart", str(out)], timeout=1800)
+    for f in out.parent.glob(f"{tmp.name}_*.txt"):
+        f.unlink(missing_ok=True)
     return total
 
 
-def montage(flashes, out: Path, each=2.2):
-    """Quick cold-open flashes [(src, t)] cut together (no narration yet)."""
+def montage(flashes, out: Path, each=2.2, music=None):
+    """Quick cold-open flashes [(src, t)] cut together (no narration yet), boom on every cut."""
     parts = []
     for i, (src, t) in enumerate(flashes):
         p = out.with_name(f"{out.stem}_f{i}.mp4")
-        part(src, max(0, t - each / 2), t + each / 2, p, whoosh=(i > 0))
+        part(src, max(0, t - each / 2), t + each / 2, p, whoosh=(i > 0),
+             fx={"zooms": [(each * 0.55, each, 0.5, 0.5, 1.25)], "sfx": [(0.02, "boom", 0.5)] if i else []})
         parts.append(p)
     concat(parts, out)
     for p in parts:

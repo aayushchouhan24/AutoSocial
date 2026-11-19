@@ -33,6 +33,8 @@ from .events import log, publish
 from .judge import COPY_RULES, _img, ask
 from .media import frame, probe, run, timeline, timeline_text
 from .transcribe import speech_language, transcribe
+from .music import credit as music_credit
+from .references import text as references_text
 
 DIR = DATA / "director"
 SEG_DIR, VID_DIR, SRC_DIR = DIR / "segments", DIR / "videos", DIR / "sources"
@@ -49,7 +51,7 @@ FIELDS = {
     "dsegments": dict(key=None, source=None, platform=None, login=None, channel=None, url=None, title=None, views=0,
                       path=None, thumb=None, duration=0, summary=None, category=None, score=0, in_t=0, out_t=0,
                       thumb_t=0, quote="", topics=[], language=None, status="new", error=None, used_by=None,
-                      short_moment_id=None, link_id=None, created_at=None, updated_at=None),
+                      short_moment_id=None, link_id=None, words=None, facecam=None, created_at=None, updated_at=None),
     "dvideos": dict(day=None, account_id=None, account_name=None, status="planned", plan=None, review=None, score=0,
                     render_path=None, thumb_path=None, duration=0, chapters=[], url=None, external_id=None,
                     error=None, retry_at=0, created_at=None, updated_at=None, posted_at=None),
@@ -178,6 +180,7 @@ class Item(BaseModel):
     out_t: float
     chapter: str
     mode: Literal["moment", "voiceover"]
+    card: str
     narration: str
 
 
@@ -235,15 +238,18 @@ For each channel you are given, plan one video:
   matching b-roll with its sound kept low. Compilations and countdowns are mostly moments; explainers and
   guides mostly voiceover; stream stories mix both.
 - chapter: 2-5 word chapter name (shown on screen and as a YouTube chapter).
-- narration: "moment" items: 1-2 short sentences (max 30 words) that give the viewer what they need (who, where,
-  what's at stake) and build anticipation; never spoil the payoff, never describe what we are about to see in
-  detail. "voiceover" items: 2-5 sentences (max 75 words) that say something real and specific (facts from the
-  digests and summaries; never invent game facts). Never say "in this clip". Conversational, a bit witty, like
-  a good YouTube narrator. Plain words, contractions, no hype words.
-- hook: the cold open, spoken over 3-4 quick flashes (hook_flashes: segment_id + second of the most striking
-  frames, taken from items that come LATER in the video). Max 35 words: promise the payoff of the whole video
-  in a way that makes leaving impossible. No "welcome back", no "in this video".
-- outro: one or two sentences: a last line about the video + ask to subscribe for daily GTA 6 videos.
+- card: the on-screen title card at the start of every item (max 8 words, like a meme caption or a punchy
+  setup: "xQc vs the one cop who never gives up", "Lucia's first day out went great"). This, not a voice, is
+  how viewers get context. Funny, specific, never a spoiler.
+- narration: SPOKEN voiceover by an AI voice. Use it ONLY when the video is impossible to follow without it
+  (explaining a game system in an explainer/guide, bridging a time jump in a stream story). For compilations,
+  countdowns and versus videos it should be "" for every item. When used: 1-3 short sentences (max 45 words),
+  specific facts from the digests/summaries (never invented), conversational. Never say "in this clip".
+  Most items in most videos: "".
+- hook: the cold open over 3-4 quick flashes (hook_flashes: segment_id + second of the most striking frames,
+  taken from items that come LATER in the video). Max 8 words, shown as big text (spoken only if the video has
+  narration elsewhere). Promise the payoff of the whole video. No "welcome back", no "in this video".
+- outro: max 8 words, shown on the end card (spoken only if the video has narration elsewhere).
 - title: under 60 characters, specific, curiosity without lying. thumb_text: 2-4 punchy words for the
   thumbnail that ADD to the title (never repeat it). thumb_segment_id + thumb_t: the frame for the thumbnail.
 - description: 2-3 sentences for YouTube (no chapters, no links; they are added automatically).
@@ -277,6 +283,81 @@ List the concrete problems (max 8). Then return the IMPROVED plan: fix every pro
 drop weak items, swap in better library moments that are not used by other plans, tighten in/out, rewrite the
 narration, hook, title and thumbnail text. Keep the same account_id. Keep the rules of the original brief:
 """ + "{brief}"
+
+
+class Zoom(BaseModel):
+    t: float
+    dur: float
+    target: Literal["face", "center"]
+    scale: float
+
+
+class Popup(BaseModel):
+    t: float
+    dur: float
+    text: str
+
+
+class Hit(BaseModel):
+    t: float
+    kind: Literal["boom", "ding", "whoosh", "riser"]
+
+
+class ItemEdit(BaseModel):
+    segment_id: int
+    captions: bool
+    zooms: List[Zoom]
+    popups: List[Popup]
+    sfx: List[Hit]
+    music: Literal["none", "hype", "chill"]
+
+
+class EditPlan(BaseModel):
+    cold_open_music: Literal["hype", "chill", "none"]
+    items: List[ItemEdit]
+
+
+DOCTOR = """You are the head writer of a top GTA 6 YouTube channel. The showrunner planned today's video; your job
+is to make every word sound like a real, funny, sharp creator, never like AI or a corporate narrator. Viewers
+get context from the on-screen title cards ("card") and the streamers' own voices. Spoken narration (an AI voice)
+is the LAST resort: remove it ("") wherever the card and the footage already work; keep it only where the
+video can't be followed without it (explaining a system, bridging a time jump). In a compilation every item's
+narration should be "". The cards are your main weapon: short (max 8 words), funny, specific, never spoilers.
+
+What great narration does (study the playbook below, it comes from this week's top GTA 6 videos):
+- The cold open is 2-3 short punchy lines that drop us INTO the best thing and promise more. No "welcome back",
+  no "in today's video", no "let's dive in", no rhetorical "Have you ever...".
+- Each lead-in is short and has attitude: a joke, an opinion, a setup that makes the payoff land harder. Use the
+  streamer's name, specific details from the moment summary, callbacks to earlier moments, and re-hooks
+  ("and somehow that's not even the dumbest thing he did today").
+- Let moments breathe: if a moment is funnier with no setup, set its narration to "" (empty). Same for the hook
+  and outro: keep them as short card text (max 8 words).
+- Spoken rhythm: contractions, short sentences, fragments are fine, vary length. Write numbers as words when
+  spoken. No lists, no colons, no em dashes, no hype adjectives (insane, crazy, epic, wild), no "absolutely".
+- Voiceover items explain or tell the story with specific facts from the summaries; never invent game facts.
+- Outro: one line that lands the video (a callback or a joke) + a quick, human subscribe ask.
+You may also sharpen the title (under 60 chars, specific, curiosity without lying) and thumbnail text (2-4
+words). Keep everything else (items, order, in/out, segment ids, account_id, format) exactly the same.
+
+Copy rules:
+""" + COPY_RULES
+
+EDITOR = """You are the video editor of a top GTA 6 streamer-compilation YouTube channel. For each item of the
+video you get the moment's summary, the exact words spoken with timestamps (seconds in the source file), the
+loudest seconds and whether there's a facecam. Decide the edit so it feels hand-made and high-energy without
+being spammy:
+- captions: GTA 6 shows its OWN subtitles for game dialogue (cutscenes, NPCs, phone calls). Only caption the
+  STREAMER's own words (reactions, jokes) and only when they carry the moment. false when the words are mostly
+  game dialogue, cutscene lines, mumbling, or not English/Hinglish. When in doubt: false.
+- zooms: 0-3 instant punch-ins at the exact second of a reaction or a reveal (target "face" on the facecam for
+  reactions if there is one, "center" for the action), dur 0.6-2.5 s, scale 1.25-1.8. Never during the setup.
+- popups: 0-2 big meme texts (max 5 words) at the payoff that ADD a joke or the punchline, never repeat the
+  captions. Most items need 0 or 1.
+- sfx: 0-3 hits timed to the frame: "boom" on a payoff/shock, "ding" on a clever/correct thing, "riser" before a
+  reveal, "whoosh" on a fast cut. Less is more.
+- music: "none" for moments (the streamer's audio is the star), "chill" or "hype" under voiceover items.
+- cold_open_music: the bed under the cold open (usually "hype").
+All times are seconds in the SOURCE FILE and must lie inside the item's in/out window."""
 
 
 # ---------------------------------------------------------------- the Director
@@ -738,7 +819,8 @@ class Director:
             _upd("dsegments", sid, status="rejected" if why else "ready", error=why, duration=dur, summary=a["summary"],
                  category=a["category"], score=int(a["score"]), in_t=round(a_in, 2), out_t=round(a_out, 2),
                  thumb_t=round(thumb_t, 2), quote=a["quote"], topics=a["topics"][:6], language=a["language"],
-                 thumb=str(thumb))
+                 thumb=str(thumb), words=[{"w": w["w"], "s": w["s"], "e": w["e"]} for w in tx.get("words", [])]
+                 if a["language"] in ("en", "none", "") else None)
             log(f"director: #{sid} {seg.get('channel')}: {a['score']} {a['category']} - {a['summary'][:90]}"
                 + (f" (dropped: {why})" if why else ""))
             if (not why and a["short_worthy"] and cfg.get("dir_make_shorts", True) and seg["source"] != "live"
@@ -780,6 +862,12 @@ class Director:
                 if self.on():
                     day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
                     if _now() >= self.post_time(day) - 5 * 3600 and self._needs_plan(day):
+                        from . import music, references
+                        try:
+                            await asyncio.to_thread(references.refresh, self.cfg())
+                            await asyncio.to_thread(music.ensure, 24)
+                        except Exception as e:
+                            log(f"director: reference study / music failed: {e}", "warn")
                         await self.plan_day(day)
                     await self.post_due()
             except Exception as e:
@@ -821,7 +909,9 @@ class Director:
                     + ("; ".join(v["plan"]["title"] for v in db.find("dvideos", {"account_id": a["id"], "plan": {"$ne": None}},
                                                                      sort=[("id", -1)], limit=12)) or "none")
                 for a in accs)
-                + f"\n\nWHAT IS TRENDING:\n{self.trends_text()}\n\nSTREAMS AND VIDEOS WE WATCHED (digests):\n"
+                + f"\n\nWHAT IS TRENDING:\n{self.trends_text()}"
+                + f"\n\nPLAYBOOK FROM THIS WEEK'S TOP GTA 6 VIDEOS (copy what works):\n{references_text()}"
+                + "\n\nSTREAMS AND VIDEOS WE WATCHED (digests):\n"
                 + self.digests_text()
                 + f"\n\nLIBRARY ({len(lib)} pieces, best first; 'from source N' = cut from digest N):\n"
                 + "\n".join(self._seg_line(s) for s in lib))
@@ -922,6 +1012,87 @@ class Director:
         _upd("dvideos", vid, stage=stage, progress=int(progress), eta=int(eta) if eta is not None else None, **kw)
         publish("director", None)
 
+    async def _prepare_segments(self, vid, segs):
+        """Words (timed) + facecam for every segment the video uses (older library pieces don't have them)."""
+        from .media import detect_facecam
+        from .transcribe import DEVANAGARI, hinglish
+        for i, (sid, s) in enumerate(segs.items()):
+            upd = {}
+            if s.get("words") is None:
+                self._vstage(vid, f"Listening to footage {i + 1}/{len(segs)}", 2 + 4 * i / len(segs))
+                tx = await self._transcribe(Path(s["path"]), self._creator(s))
+                if tx.get("language") == "hi" or any(DEVANAGARI.search(w["w"]) for w in tx.get("words", [])[:100]):
+                    tx = await asyncio.to_thread(hinglish, tx, self.cfg(), f"Streamer: {s.get('channel')}. Game: GTA 6.")
+                upd["words"] = [{"w": w["w"], "s": w["s"], "e": w["e"]} for w in tx.get("words", [])]
+            if s.get("facecam") is None:
+                box, kind = await asyncio.to_thread(detect_facecam, Path(s["path"]))
+                upd["facecam"] = box if kind == "stacked" and box and "fcx" in box else {}
+            if upd:
+                _upd("dsegments", sid, **upd)
+                s.update(upd)
+
+    async def _doctor_and_edit(self, vid, plan, segs):
+        cfg = self.cfg()
+        from . import references
+        pb = references.text()
+        ctx = "\n".join(self._seg_line(segs[i["segment_id"]]) for i in plan["items"] if i["segment_id"] in segs)
+        self._vstage(vid, "Script doctor is rewriting the narration", 7)
+        try:
+            r = await asyncio.to_thread(ask, DOCTOR + "\n\nPLAYBOOK FROM THIS WEEK'S TOP GTA 6 VIDEOS:\n" + pb,
+                                        [{"type": "text", "text": f"PLAN:\n{json.dumps(plan, ensure_ascii=False)}\n\n"
+                                                                  f"THE MOMENTS:\n{ctx}"}], Plan, cfg)
+            new = r.parsed_output.model_dump()
+            keep = {i["segment_id"]: i for i in plan["items"]}
+            if [i["segment_id"] for i in new["items"]] == [i["segment_id"] for i in plan["items"]]:
+                for it in new["items"]:
+                    it.update({k: keep[it["segment_id"]][k] for k in ("in_t", "out_t", "mode")})
+                plan = {**plan, **{k: new[k] for k in ("title", "thumb_text", "hook", "items", "outro", "description")}}
+        except Exception as e:
+            log(f"director: script doctor failed, keeping the script: {e}", "warn")
+        self._vstage(vid, "Editor is planning zooms, captions, sound effects and music", 10)
+        lines = []
+        for it in plan["items"]:
+            s = segs[it["segment_id"]]
+            ws = [w for w in (s.get("words") or []) if it["in_t"] - 1 <= w["s"] <= it["out_t"] + 1]
+            lines.append(f"ITEM segment {s['id']} ({it['mode']}) in {it['in_t']:.1f}s out {it['out_t']:.1f}s | "
+                         f"{s.get('channel')} | facecam: {'yes' if s.get('facecam') else 'no'} | language: {s.get('language')}\n"
+                         f"summary: {s.get('summary')}\nnarration before it: {it.get('narration') or '(none)'}\n"
+                         f"words: " + " ".join(f"{w['w']}@{w['s']:.1f}" for w in ws)[:2500])
+        edit = None
+        try:
+            r = await asyncio.to_thread(ask, EDITOR, [{"type": "text", "text": "\n\n".join(lines)}], EditPlan, cfg)
+            edit = r.parsed_output.model_dump()
+        except Exception as e:
+            log(f"director: editor failed, plain edit: {e}", "warn")
+        return plan, edit
+
+    def _fx(self, it, ed, s, a, b, work, k, music_state):
+        """Turn the editor's decisions (source-file seconds) into part effects (part seconds)."""
+        from . import music as music_mod
+        fx, ed = {}, ed or {}
+        # GTA 6 burns in its own subtitles and our transcript can't tell NPC lines from the streamer, so long
+        # videos have no word captions unless turned on in Settings
+        if self.cfg().get("dir_captions", False) and ed.get("captions") and s.get("words"):
+            fx["ass"] = longform.captions_ass(s["words"], a, b, work / f"cap{k}.ass")
+        fc = s.get("facecam") or {}
+        fx["zooms"] = [(z["t"] - a, z["t"] - a + z["dur"],
+                        fc.get("fcx", 0.5) if z["target"] == "face" and fc else 0.5,
+                        fc.get("fcy", 0.5) if z["target"] == "face" and fc else 0.5, z["scale"])
+                       for z in ed.get("zooms", []) if a <= z["t"] < b]
+        fx["popups"] = [(p["t"] - a, p["t"] - a + max(0.8, p["dur"]), p["text"]) for p in ed.get("popups", []) if a <= p["t"] < b]
+        fx["sfx"] = [(h["t"] - a, h["kind"], 0.55) for h in ed.get("sfx", []) if a <= h["t"] < b]
+        mood = ed.get("music") or ("chill" if it.get("mode") == "voiceover" else "none")
+        if mood != "none":
+            tr = music_state.get(mood) or music_mod.pick(mood, exclude=[t["id"] for t in music_state.get("used", [])])
+            if tr:
+                music_state[mood] = tr
+                if tr not in music_state["used"]:
+                    music_state["used"].append(tr)
+                off = music_state.setdefault(f"pos_{tr['id']}", 20.0)
+                fx["music"] = (tr["path"], off, 0.32 if mood == "chill" else 0.4)
+                music_state[f"pos_{tr['id']}"] = (off + (b - a) + 5) % max(60, (tr.get("duration") or 180) - 40)
+        return fx
+
     async def make(self, vid):
         v = db.find_one("dvideos", {"id": vid})
         plan, cfg = v["plan"], self.cfg()
@@ -929,57 +1100,91 @@ class Director:
         work.mkdir(parents=True, exist_ok=True)
         segs = {s["id"]: s for s in db.find("dsegments", {"id": {"$in": [i["segment_id"] for i in plan["items"]]
                                                                      + [plan["thumb_segment_id"]]}})}
-        voice = str(cfg.get("dir_voice") or "Matthew")
         n_items = len(plan["items"])
         try:
-            # thumbnail first, so the panel shows what the video will look like right away
             ts_ = segs[plan["thumb_segment_id"]]
             thumb = await asyncio.to_thread(longform.thumbnail, Path(ts_["path"]), plan["thumb_t"], plan["thumb_text"],
                                             work / "thumb.jpg")
-            self.busy = f"Voiceover: {plan['title']}"
+            self.busy = f"Writing and editing: {plan['title']}"
             _upd("dvideos", vid, status="voicing", error=None, thumb_path=str(thumb), parts=[], voice_lines={})
-            lines = [("hook", plan["hook"])] + [(f"i{k}", it["narration"]) for k, it in enumerate(plan["items"])] + \
-                    [("outro", plan["outro"])]
-            vo, said = {}, {}
-            for j, (name, txt) in enumerate(lines):
-                self._vstage(vid, f"Voiceover {j + 1}/{len(lines)}", 3 + 12 * j / len(lines), (len(lines) - j) * 2 + n_items * 25)
-                if txt.strip():
-                    p = work / f"vo_{name}.mp3"
-                    vo[name] = (p, await asyncio.to_thread(longform.speak, txt, p, voice))
-                    said[name] = str(p)
+            await self._prepare_segments(vid, segs)
+            if not plan.get("doctored"):
+                plan, edit = await self._doctor_and_edit(vid, plan, segs)
+                plan["doctored"], plan["edit"] = True, edit
+                thumb = await asyncio.to_thread(longform.thumbnail, Path(ts_["path"]), plan["thumb_t"], plan["thumb_text"],
+                                                work / "thumb.jpg")
+                _upd("dvideos", vid, plan=plan)
+            edits = {e["segment_id"]: e for e in ((plan.get("edit") or {}).get("items") or [])}
+            # voiceover: every line in one go on the GPU (model loads once)
+            # spoken only where the plan really needs a voice; hook/outro are spoken only in videos that have one
+            spoken = any(str(it.get("narration") or "").strip() for it in plan["items"])
+            lines = ([("hook", plan["hook"])] if spoken else []) + \
+                    [(f"i{k}", it["narration"]) for k, it in enumerate(plan["items"])] + \
+                    ([("outro", plan["outro"])] if spoken else [])
+            todo = [(n, t) for n, t in lines if str(t).strip()]
+            durs = []
+            if todo:
+                self._vstage(vid, f"Voiceover: {len(todo)} lines", 14, len(todo) * 8 + n_items * 30)
+                async with self.mgr.pipeline.gpu:
+                    durs = await asyncio.to_thread(longform.speak_many, [(t, work / f"vo_{n}.wav") for n, t in todo], cfg,
+                                                   v.get("account_name"))
+            vo = {n: (work / f"vo_{n}.wav" if (work / f"vo_{n}.wav").exists() else work / f"vo_{n}.mp3", d)
+                  for (n, _), d in zip(todo, durs)}
             self.busy = f"Rendering: {plan['title']}"
-            _upd("dvideos", vid, status="rendering", voice_lines=said)
+            _upd("dvideos", vid, status="rendering", voice_lines={n: str(p) for n, (p, _) in vo.items()})
             parts, chapters, t, t0, done = [], [], 0.0, _now(), []
-            self._vstage(vid, "Rendering the cold open", 16, n_items * 25 + 30)
+            mstate = {"used": []}
+            self._vstage(vid, "Rendering the cold open", 18, n_items * 30 + 30)
             mont = await asyncio.to_thread(longform.montage, [(Path(segs[f["segment_id"]]["path"]), f["t"])
                                                                for f in plan["hook_flashes"]], work / "flash.mp4")
+            mood = ((plan.get("edit") or {}).get("cold_open_music") or "hype")
+            hfx = self._fx({"mode": "voiceover"}, {"music": mood, "captions": False}, {}, 0, 999, work, 0, mstate) \
+                if mood != "none" else {}
+            if not vo.get("hook") and plan.get("hook"):
+                # one short beat per flash instead of a wall of text
+                import re as _re
+                beats = [x.strip() for x in _re.split(r"(?<=[.!?])\s+", plan["hook"]) if x.strip()]
+                md, nf = probe(mont)["duration"], max(1, len(plan["hook_flashes"]))
+                step = md / max(1, min(len(beats), nf))
+                hfx["popups"] = [(i * step + 0.1, (i + 1) * step - 0.05, b) for i, b in enumerate(beats[:nf])]
             hp = work / "p000.mp4"
             hd = await asyncio.to_thread(longform.part, mont, 0, probe(mont)["duration"], hp, *(vo.get("hook") or (None, 0)),
-                                         0.15, None, None, False, 0.22)
+                                         0.15, None, None, False, 0.22, hfx)
             parts.append(hp)
             done.append({"name": "Cold open", "path": str(hp), "dur": round(hd, 1)})
             chapters.append((0.0, "Intro"))
             t += hd
             for k, it in enumerate(plan["items"]):
                 per = (_now() - t0) / (k + 1)
-                self._vstage(vid, f"Rendering chapter {k + 1}/{n_items}: {it['chapter']}", 18 + 75 * k / n_items,
+                self._vstage(vid, f"Rendering chapter {k + 1}/{n_items}: {it['chapter']}", 20 + 73 * k / n_items,
                              per * (n_items - k) + 30, parts=done)
                 s = segs[it["segment_id"]]
                 narr, nl = vo.get(f"i{k}") or (None, 0.0)
                 b = it["out_t"]
                 if it.get("mode") == "voiceover":
-                    # b-roll under the narration: use more of the file rather than freezing the last frame
                     a, need = it["in_t"], nl + 1.2
                     if b - a < need:
                         b = min(s["duration"], a + need)
                         a = max(0.0, b - need)
                     duck = 0.08
                 else:
-                    a = max(0.0, it["in_t"] - (nl * 0.6 if nl else 0))  # some pre-roll under the narration
+                    a = max(0.0, it["in_t"] - (nl * 0.6 if nl else 0))
                     duck = 0.16
+                fx = self._fx(it, edits.get(it["segment_id"]), s, a, b, work, k + 1, mstate)
+                fx["crop"] = 1.07                    # trims chat boxes / alerts at the frame edges
+                if "music" not in fx:                # a short music sting under the title card
+                    from . import music as music_mod
+                    st = mstate.get("sting") or music_mod.pick("hype", exclude=[x["id"] for x in mstate["used"]])
+                    if st:
+                        mstate["sting"] = st
+                        if st not in mstate["used"]:
+                            mstate["used"].append(st)
+                        pos = mstate.setdefault("sting_pos", 30.0)
+                        fx["sting"] = (st["path"], pos)
+                        mstate["sting_pos"] = (pos + 3.0) % max(60, (st.get("duration") or 180) - 40)
                 p = work / f"p{k + 1:03d}.mp4"
                 d = await asyncio.to_thread(longform.part, Path(s["path"]), a, b, p, narr, nl, 0.3,
-                                            it["chapter"], credit(s), True, duck)
+                                            it.get("card") or it["chapter"], credit(s), True, duck, fx)
                 parts.append(p)
                 done.append({"name": it["chapter"], "path": str(p), "dur": round(d, 1), "item": k})
                 chapters.append((t, it["chapter"]))
@@ -988,17 +1193,17 @@ class Director:
             still = await asyncio.to_thread(frame, Path(ts_["path"]), plan["thumb_t"], work / "still.jpg", 1920)
             op = work / "p999.mp4"
             t += await asyncio.to_thread(longform.still, still, op, *(vo.get("outro") or (None, 0)),
-                                         "NEW GTA 6 VIDEOS EVERY DAY")
+                                         (None if vo.get("outro") else plan.get("outro")) or "NEW GTA 6 VIDEOS EVERY DAY")
             parts.append(op)
             final = await asyncio.to_thread(longform.concat, parts, work / "final.mp4")
-            for p in parts + [mont, still]:
+            for p in parts + [mont, still] + list(work.glob("cap*.ass")):
                 Path(p).unlink(missing_ok=True)
             for p, _ in vo.values():
                 p.unlink(missing_ok=True)
             chapters = [c for i, c in enumerate(chapters) if i == 0 or c[0] - chapters[i - 1][0] >= 10]
             _upd("dvideos", vid, status="ready", render_path=str(final), thumb_path=str(thumb), duration=round(t, 1),
                  chapters=[[round(a, 1), b] for a, b in chapters], stage="Ready", progress=100, eta=0, parts=[],
-                 voice_lines={})
+                 voice_lines={}, music=[{"title": m["title"], "url": m["url"]} for m in mstate["used"]])
             log(f"director: made \"{plan['title']}\" for {v['account_name']} ({longform.ts(t)})")
         except Exception as e:
             _upd("dvideos", vid, status="failed", error=str(e)[-600:], eta=0)
@@ -1042,6 +1247,7 @@ class Director:
                 seen.add((s["login"], s["platform"]))
                 creds.append(f"{s['channel']}: {self._channel_url(s['login']) if s['source'] == 'live' and s['platform'] == 'twitch' else s['url']}")
         desc = (f"{plan['description']}\n\n{chap}\n\nFeatured creators (go follow them):\n" + "\n".join(creds)
+                + ("\n\n" + music_credit(v.get("music") or []) if v.get("music") else "")
                 + "\n\n#GTA6 #GTAVI #GrandTheftAuto6")
         tags, total = [], 0
         for tg in plan.get("tags", []) + ["GTA 6", "GTA VI", "Grand Theft Auto 6"]:
