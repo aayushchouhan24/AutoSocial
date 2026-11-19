@@ -336,8 +336,8 @@ def render(raw: Path, plan: dict, words: list, channel: str, layout: str, faceca
         v += (f"[src]crop=ih*9/16:ih:max(0\\,min(iw-ih*9/16\\,iw*{cx:.3f}-ih*9/32)):0,"
               f"scale=1080:1920:{SCALE},{SHARP},setsar=1[base];")
     else:
-        v += (f"[src]split=2[a][b];[a]scale=540:960:force_original_aspect_ratio=increase,crop=540:960,"
-              f"boxblur=20:2,eq=brightness=-0.15:saturation=1.2,scale=1080:1920[bg];"
+        v += (f"[src]split=2[a][b];[a]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,"
+              f"boxblur=10:2,eq=brightness=-0.15:saturation=1.2,scale=1080:1920[bg];"
               f"[b]scale=1400:-2:{SCALE},crop=1080:ih,{SHARP},setsar=1[fg];"
               f"[bg][fg]overlay=(W-w)/2:(H-h)/2[base];")
     zooms = sorted(z for z in (M(float(z)) for z in plan.get("zoom_at", [])) if z is not None)         if cfg.get("shorts_zooms", False) else []          # off by default: punch-ins without a reason looked random

@@ -421,7 +421,7 @@ def still(img: Path, out: Path, narr: Path | None, narr_len: float, text: str, o
     if overlay and Path(overlay).exists():
         cmd += ["-i", str(overlay)]
         text = ""                               # the end card carries the text
-    v = f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},boxblur=24:2,eq=brightness=-0.12"
+    v = f"[0:v]scale={W // 4}:{H // 4}:force_original_aspect_ratio=increase,crop={W // 4}:{H // 4},boxblur=6:2,scale={W}:{H},eq=brightness=-0.12"
     if text:
         lines = wrap(text, 22, 2)
         n = lines.count("\n") + 1

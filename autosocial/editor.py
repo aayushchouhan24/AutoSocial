@@ -529,14 +529,15 @@ def _image_clip(img, out, seconds):
          "-f", "lavfi", "-t", f"{seconds:.2f}", "-i", "anullsrc=r=48000:cl=stereo",
          "-filter_complex", f"[0:v]scale={W * 2}:{H * 2}:force_original_aspect_ratio=decrease,pad={W * 2}:{H * 2}:(ow-iw)/2:(oh-ih)/2:black,"
                             f"zoompan=z='min(1+0.10*on/{n},1.10)':d={n}:s={W}x{H}:fps={F},format=yuv420p[v]",
-         "-map", "[v]", "-map", "1:a", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-c:a", "aac", "-shortest", str(out)])
+         "-map", "[v]", "-map", "1:a", *longform._venc(), "-c:a", "aac", "-shortest", str(out)])
 
 
 def _reframe(src, out, aspect):
     """16:9 master -> 9:16 or 1:1: the picture fits the width, a blurred copy fills the rest."""
     w, h = (1080, 1920) if aspect == "9:16" else (1080, 1080)
-    fc = (f"[0:v]split=2[a][b];[a]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},boxblur=30:3,"
-          f"eq=brightness=-0.12[bg];[b]scale={w}:-2[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,format=yuv420p[v]")
+    # blur a quarter-size copy and scale it up: looks the same, ~16x less CPU than blurring at full size
+    fc = (f"[0:v]split=2[a][b];[a]scale={w // 4}:{h // 4}:force_original_aspect_ratio=increase,crop={w // 4}:{h // 4},boxblur=8:2,"
+          f"scale={w}:{h},eq=brightness=-0.12[bg];[b]scale={w}:-2[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,format=yuv420p[v]")
     run([FFMPEG, "-y", "-hide_banner", "-loglevel", "error", "-i", str(src), "-filter_complex", fc, "-map", "[v]",
          "-map", "0:a", *longform._venc(), *longform.AUD, "-movflags", "+faststart", str(out)], timeout=3600)
 

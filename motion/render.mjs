@@ -17,7 +17,7 @@ for (const it of job.items) {
     await renderMedia({
       composition, serveUrl, inputProps: it.props, outputLocation: it.out,
       codec: "prores", proResProfile: "4444", imageFormat: "png", pixelFormat: "yuva444p10le",
-      concurrency: job.concurrency ?? 4, chromiumOptions: { gl: "swangle" },
+      concurrency: job.concurrency ?? 4, chromiumOptions: { gl: process.env.MOTION_GL || "swangle" },   // angle-egl on the server = GPU
     });
     done.push(it.out);
   } catch (e) {
