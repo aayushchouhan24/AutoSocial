@@ -257,7 +257,15 @@ def instances(period="month", start=None, end=None, now=None):
                                     "launched": launch, "hours": round(hours, 1), "hourly": hourly, "spot": spot,
                                     "est": round(hours * hourly, 2) if hourly and not spot else None,
                                     "month": round(hourly * 730, 2) if hourly and st == "running" and not spot else None,
-                                    "platform": i.get("PlatformDetails") or "Linux/UNIX"})
+                                    "platform": i.get("PlatformDetails") or "Linux/UNIX",
+                                    # clues for instances without a Name tag
+                                    "sgs": [g.get("GroupName") or g.get("GroupId") for g in i.get("SecurityGroups") or []],
+                                    "key": i.get("KeyName"), "vpc": i.get("VpcId"),
+                                    "role": (i.get("IamInstanceProfile") or {}).get("Arn", "").rsplit("/", 1)[-1] or None,
+                                    "group": tags.get("aws:autoscaling:groupName") or tags.get("eks:nodegroup-name"),
+                                    "cluster": tags.get("eks:cluster-name") or tags.get("aws:eks:cluster-name"),
+                                    "stack": tags.get("aws:cloudformation:stack-name"),
+                                    "ip": i.get("PublicIpAddress") or i.get("PrivateIpAddress")})
         except Exception as e:
             out.append({"error": f"{region}: {str(e)[:120]}"})
         return out

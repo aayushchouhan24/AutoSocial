@@ -1009,14 +1009,14 @@ async function loadInstances(refresh = false) {
   }
   const d = INST.data, q = INST.q.trim().toLowerCase();
   const regions = [...new Set((d.rows || []).map(r => r.region))].sort();
-  const rows = (d.rows || []).filter(r => (!q || `${r.name} ${r.id} ${r.type}`.toLowerCase().includes(q)) && (!INST.region || r.region === INST.region) && (!INST.state || r.state === INST.state))
+  const rows = (d.rows || []).filter(r => (!q || `${r.name} ${r.id} ${r.type} ${(r.sgs || []).join(" ")} ${r.key || ""} ${r.role || ""} ${r.group || ""} ${r.cluster || ""} ${r.stack || ""} ${r.ip || ""}`.toLowerCase().includes(q)) && (!INST.region || r.region === INST.region) && (!INST.state || r.state === INST.state))
     .sort((x, y) => INST.sort === "name" ? (x.name || "~").localeCompare(y.name || "~") : INST.sort === "region" ? x.region.localeCompare(y.region) : INST.sort === "launched" ? y.launched - x.launched : (y.est || 0) - (x.est || 0));
   const st = s => `<span class="badge ${s === "running" ? "ok" : s === "stopped" ? "" : "warn"}">${esc(s)}</span>`;
   el.innerHTML = `<div class="row" style="justify-content:space-between;align-items:baseline"><h2 style="margin:0">Instances (all regions)</h2>
       <span class="muted xs">${d.ok ? `${d.regions} regions scanned · ${d.running} running · ${esc(d.start)} to ${esc(d.end)} · fetched ${ago(d.fetched)}` : ""}</span></div>
     <p class="muted sm">Every EC2 instance with its Name and ID. Cost is an <b>estimate</b>: on-demand price x hours running in the period picked above. It doesn't count stopped or deleted instances, disks, data transfer, spot, savings plans or credits; the AWS bill above is the real total.</p>
     <div class="bfilters">
-      <input class="input sm" id="i-q" placeholder="Name, ID or type" value="${esc(INST.q)}" style="flex:1;min-width:160px">
+      <input class="input sm" id="i-q" placeholder="Name, ID, type, security group, key, role, IP" value="${esc(INST.q)}" style="flex:1;min-width:160px">
       <label class="sm">Region <select class="input sm" id="i-region"><option value="">All</option>${regions.map(r => `<option ${r === INST.region ? "selected" : ""}>${esc(r)}</option>`).join("")}</select></label>
       <label class="sm">State <select class="input sm" id="i-state">${[["", "All"], ["running", "Running"], ["stopped", "Stopped"]].map(([k, t]) => `<option value="${k}" ${k === INST.state ? "selected" : ""}>${t}</option>`).join("")}</select></label>
       <label class="sm">Sort <select class="input sm" id="i-sort">${[["est", "Cost"], ["name", "Name"], ["region", "Region"], ["launched", "Newest"]].map(([k, t]) => `<option value="${k}" ${k === INST.sort ? "selected" : ""}>${t}</option>`).join("")}</select></label>
@@ -1025,7 +1025,9 @@ async function loadInstances(refresh = false) {
     <div class="bsum"><div><span class="muted xs">Estimated, this period (${rows.length} shown)</span><b>${usd(rows.reduce((t, r) => t + (r.est || 0), 0))}</b></div>
       <div><span class="muted xs">Running now, per month</span><b>${usd(rows.reduce((t, r) => t + (r.month || 0), 0))}</b></div></div>
     ${rows.length ? `<table class="ctable"><tr><th>Name / ID</th><th>Type</th><th>Region</th><th>State</th><th>Hours</th><th>Per hour</th><th>Est. cost</th></tr>
-      ${rows.map(r => `<tr><td><b>${esc(r.name || "(no name)")}</b><div class="muted xs">${esc(r.id)} · ${esc(r.platform)}${r.spot ? " · spot" : ""}</div></td><td>${esc(r.type)}</td><td>${esc(r.az || r.region)}</td><td>${st(r.state)}</td>
+      ${rows.map(r => `<tr><td><b>${esc(r.name || "(no name)")}</b><div class="muted xs">${esc(r.id)} · ${esc(r.platform)}${r.spot ? " · spot" : ""}${r.ip ? " · " + esc(r.ip) : ""}</div>
+          ${(r.sgs || []).length ? `<div class="xs">Security groups: ${r.sgs.map(g => `<span class="badge">${esc(g)}</span>`).join(" ")}</div>` : ""}
+          <div class="muted xs">${[r.cluster && "EKS " + r.cluster, r.group && "group " + r.group, r.stack && "stack " + r.stack, r.role && "role " + r.role, r.key && "key " + r.key].filter(Boolean).map(esc).join(" · ")}</div></td><td>${esc(r.type)}</td><td>${esc(r.az || r.region)}</td><td>${st(r.state)}</td>
         <td class="muted">${r.hours}</td><td class="muted">${r.hourly ? usd(r.hourly, 4) : "–"}</td><td>${r.est != null ? usd(r.est) : "–"}</td></tr>`).join("")}</table>`
       : `<div class="empty"><b>No instances match</b>Clear the filters.</div>`}
     ${(d.errors || []).length ? `<div class="muted xs" style="margin-top:8px">Some regions couldn't be read: ${esc(d.errors.join("; ").slice(0, 300))}</div>` : ""}`}`;
