@@ -189,6 +189,27 @@ def aws_bill(period="month", group="service", now=None, group2="", start=None, e
     return {**data, "fetched": now}
 
 
+def fx(now=None):
+    """USD exchange rates (European Central Bank, via frankfurter.dev; free, no key), cached 12 hours.
+    Falls back to the last good rates, then to USD only."""
+    now = now or time.time()
+    cached = db.col("cost_cache").find_one({"_id": "fx"})
+    if cached and now - cached["ts"] < 12 * 3600:
+        return cached["data"]
+    try:
+        import httpx
+        r = httpx.get("https://api.frankfurter.dev/v1/latest", params={"base": "USD"}, timeout=10, follow_redirects=True)
+        r.raise_for_status()
+        j = r.json()
+        data = {"rates": {"USD": 1.0, **{k: float(v) for k, v in j["rates"].items()}}, "date": j.get("date")}
+    except Exception as e:
+        if cached:
+            return cached["data"]
+        return {"rates": {"USD": 1.0}, "date": None, "error": str(e)[:200]}
+    db.col("cost_cache").replace_one({"_id": "fx"}, {"_id": "fx", "ts": now, "data": data}, upsert=True)
+    return data
+
+
 def credits_left(now=None):
     """Remaining AWS credits. From the Billing API when the account allows IAM access to billing (root user:
     Account > IAM user and role access to Billing information); otherwise from Settings: the credit total
@@ -284,5 +305,5 @@ def report():
         "ai_month": round(ai_month, 2), "ai_per_day": round(ai_month / days_in, 2),
         "days": sorted(({"day": d, "usd": round(u, 2)} for d, u in by_day.items()), key=lambda x: x["day"]),
         "items": items,
-        "prices": {k: cfg[k] for k in cfg if k.startswith("price_")},
+        "prices": {k: cfg[k] for k in cfg if k.startswith("price_")}, "fx": fx(now),
     }

@@ -874,15 +874,30 @@ $("#save-settings").onclick = async () => {
 // ---------------------------------------------------------------- logs
 const logLine = l => `<div class="${l.level}"><time>${new Date(l.ts * 1000).toLocaleTimeString()}</time>${esc(l.msg)}</div>`;
 // ---------------------------------------------------------------- costs
-const usd = (x, d = 2) => x == null ? "–" : "$" + (+x).toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d });
+// costs are kept in USD; shown in the currency picked on the Costs page (rates: European Central Bank, daily)
+let CUR = "USD", FX = { USD: 1 };
+try { CUR = localStorage.getItem("cur") || "USD"; } catch { }
+const CURS = ["USD", "INR", "EUR", "GBP", "AED", "AUD", "CAD", "SGD", "JPY", "CNY", "CHF", "BRL", "MXN", "KRW", "IDR", "THB", "PHP", "MYR", "NZD", "HKD", "SEK", "NOK", "DKK", "PLN", "TRY", "ZAR"];
+const usd = (x, d = 2) => {
+  if (x == null) return "–";
+  const cur = FX[CUR] ? CUR : "USD", v = +x * (FX[cur] || 1);
+  const dd = ["JPY", "KRW", "IDR"].includes(cur) ? 0 : d;
+  try { return new Intl.NumberFormat(cur === "INR" ? "en-IN" : undefined, { style: "currency", currency: cur, minimumFractionDigits: dd, maximumFractionDigits: dd }).format(v); }
+  catch { return cur + " " + v.toFixed(dd); }
+};
 const FEATURE = { judge: "Judge (is it a short? first edit)", critic: "Critic + re-edits (shorts)", director: "Director (long videos)",
   editor: "Editor (plans)", scenes: "Editor (drawn scenes)", references: "Reference study", scanner: "Story scan", analytics: "Analytics lessons",
   pipeline: "Clip pipeline", longform: "Long-form", voiceover: "Voiceover (AWS Polly)" };
 async function loadCosts() {
   const c = await api("/api/costs");
+  FX = c.fx?.rates || { USD: 1 };
   const mx = Math.max(0.01, ...c.days.map(d => d.usd));
   const items = Object.values(c.items);
   $("#costs").innerHTML = `
+    <div class="row" style="justify-content:flex-end;gap:8px;margin-bottom:10px">
+      <label class="sm muted" style="display:flex;gap:6px;align-items:center">Currency <select class="input sm" id="c-cur" style="height:30px">
+        ${CURS.filter(k => FX[k]).map(k => `<option ${k === CUR ? "selected" : ""}>${k}</option>`).join("")}</select></label>
+      ${CUR !== "USD" && FX[CUR] ? `<span class="muted xs">1 USD = ${(+FX[CUR]).toLocaleString(undefined, { maximumFractionDigits: 4 })} ${CUR}${c.fx?.date ? ` (${esc(c.fx.date)})` : ""}</span>` : ""}</div>
     <div class="cstats">
       <div class="card"><div class="muted sm">This month so far</div><div class="cbig">${usd(c.so_far)}</div><div class="muted xs">server, storage and AI</div></div>
       <div class="card"><div class="muted sm">Projected this month</div><div class="cbig">${usd(c.projected)}</div><div class="muted xs">at today's pace, server on 24/7</div></div>
@@ -892,7 +907,7 @@ async function loadCosts() {
       <div class="card"><h2>Server and storage</h2><p class="muted sm">Fixed costs: they run whether or not videos are made. GPU work (speech-to-text, voices, rendering) is included here.</p>
         <table class="ctable"><tr><th>What</th><th>This month</th><th>Full month</th></tr>
         ${c.server.map(s => `<tr><td>${esc(s.what)}<div class="muted xs">${esc(s.note)}</div></td><td>${usd(s.usd)}</td><td>${usd(s.month)}</td></tr>`).join("")}</table></div>
-      <div class="card"><h2>AI (Claude on Bedrock)</h2><p class="muted sm">Every call metered: ${usd(c.ai_month)} this month. Prices: ${usd(c.prices.price_claude_in)} in / ${usd(c.prices.price_claude_out)} out per 1M tokens (Settings &gt; Costs).</p>
+      <div class="card"><h2>AI (Claude on Bedrock)</h2><p class="muted sm">Every call metered: ${usd(c.ai_month)} this month. Prices: ${usd(c.prices.price_claude_in)} in / ${usd(c.prices.price_claude_out)} out per 1M tokens (set in USD under Settings &gt; Costs).</p>
         ${c.ai.length ? `<table class="ctable"><tr><th>Feature</th><th>Calls</th><th>Tokens in / out</th><th>Cost</th></tr>
         ${c.ai.map(f => `<tr><td>${esc(FEATURE[f.feature] || f.feature)}</td><td>${f.calls}</td><td>${f.tin ? (f.tin / 1e6).toFixed(2) + "M / " + (f.tout / 1e6).toFixed(2) + "M" : "–"}</td><td>${usd(f.usd)}</td></tr>`).join("")}</table>`
         : `<div class="empty"><b>Nothing metered yet</b>AI calls are counted from now on.</div>`}</div>
@@ -906,6 +921,7 @@ async function loadCosts() {
         ${c.days.length ? `<div class="cbars">${c.days.map(d => `<div title="${d.day}: ${usd(d.usd)}"><i style="height:${Math.max(2, d.usd / mx * 100)}%"></i><span>${d.day.slice(8)}</span></div>`).join("")}</div>` : `<div class="muted sm">No data yet.</div>`}</div>
     </div>
     <div class="card" id="awsbill"></div>`;
+  $("#c-cur").onchange = e => { CUR = e.target.value; try { localStorage.setItem("cur", CUR); } catch { } loadCosts(); };
   loadBill();
 }
 
