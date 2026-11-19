@@ -47,7 +47,7 @@ export const Avatar: React.FC<{ path: [number, number, number][]; y?: number; sk
     const faceTex = useMemo(() => faceTexture(f), [f]);
     const part = (s: V3, c: string, p: V3) => <mesh geometry={BOX} material={pmat(c)} position={p} scale={s} castShadow />;
     return (
-      <group position={[x, y + lift, z]} rotation={[tilt, yaw + spin, 0]} scale={scale * 0.5}>
+      <group userData={{ actor: true }} position={[x, y + lift, z]} rotation={[tilt, yaw + spin, 0]} scale={scale * 0.5}>
         <group position={[-0.5, 2, 0]} rotation={[-sw, 0, 0]}>{part([0.98, 2, 1], pants, [0, -1, 0])}</group>
         <group position={[0.5, 2, 0]} rotation={[sw, 0, 0]}>{part([0.98, 2, 1], pants, [0, -1, 0])}</group>
         {part([2, 2, 1], shirt, [0, 3, 0])}

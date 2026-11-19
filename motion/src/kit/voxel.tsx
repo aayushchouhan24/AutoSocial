@@ -4,7 +4,7 @@
 import React, { useMemo } from "react";
 import { AbsoluteFill, Easing, interpolate, random, useCurrentFrame, useVideoConfig } from "remotion";
 import { ThreeCanvas } from "@remotion/three";
-import { useThree } from "@react-three/fiber";
+import { useFrame, useThree } from "@react-three/fiber";
 import * as THREE from "three";
 
 const useT = () => {
@@ -295,7 +295,7 @@ export const Blocky: React.FC<{ path: [number, number, number][]; y?: number; sk
     const box = (args: V3, color: string, pos: V3, key?: string) =>
       <mesh key={key} position={pos} castShadow><boxGeometry args={args} /><meshStandardMaterial color={color} roughness={0.85} /></mesh>;
     return (
-      <group position={[x, y + jump + bob, z]} rotation={[0, yaw, 0]} scale={scale * 0.5}>
+      <group userData={{ actor: true }} position={[x, y + jump + bob, z]} rotation={[0, yaw, 0]} scale={scale * 0.5}>
         {robe ? box([1, 3, 0.6], S.shirt, [0, 1.5, 0]) : <>
           <group position={[0, 1.5, 0]} rotation={[-sw, 0, 0]}>{box([0.45, 1.5, 0.45], S.pants, [-0.24, -0.75, 0])}</group>
           <group position={[0, 1.5, 0]} rotation={[sw, 0, 0]}>{box([0.45, 1.5, 0.45], S.pants, [0.24, -0.75, 0])}</group>
@@ -373,7 +373,8 @@ export const World: React.FC<{ cam?: [number, number, number, number][]; look?: 
         {dark && <Stars />}
         <ThreeCanvas width={width} height={height} camera={{ fov, position: pos, near: 0.1, far: 400 }} shadows="percentage" gl={{ alpha: true, antialias: true }}>
           <Cam pos={pos} look={tgt} fov={fov} />
-          {fog && <FogCtl color={fogColor ?? L.fog} density={fogKeys ? keyed(t, fogKeys as unknown as [number, ...number[]][])[0] : fogDensity} />}
+          {fog && <FogCtl color={fogColor ?? L.fog} density={fogKeys ? keyed(t, fogKeys as unknown as [number, ...number[]][])[0] : fogDensity}
+            dist={Math.hypot(pos[0] - tgt[0], pos[1] - tgt[1], pos[2] - tgt[2])} />}
           <ambientLight intensity={L.amb} color={L.ambC} />
           <hemisphereLight args={[L.sky, "#3b2a1a", L.amb * 0.5]} />
           <directionalLight position={L.sunPos} intensity={L.sunI} color={L.sun} castShadow shadow-mapSize={[2048, 2048]}
@@ -384,16 +385,47 @@ export const World: React.FC<{ cam?: [number, number, number, number][]; look?: 
     );
   };
 // fog: density 0 = light haze (default), 1 = so thick you can barely see an arm's length
-const FogCtl: React.FC<{ color: string; density?: number }> = ({ color, density }) => {
+// fog never swallows the subject: whatever the density, the look target stays clearly visible
+const FogCtl: React.FC<{ color: string; density?: number; dist?: number }> = ({ color, density, dist = 0 }) => {
   const d = Math.max(0, Math.min(1, density ?? 0));
-  return <fog attach="fog" args={[color, 30 * (1 - d) + 0.5 * d, 110 * (1 - d) + 7 * d]} />;
+  const near = Math.max(30 * (1 - d) + 0.5 * d, dist * 0.45), far = Math.max(110 * (1 - d) + 7 * d, dist * 2.2, near + 6);
+  return <fog attach="fog" args={[color, near, far]} />;
+};
+// spring-arm camera (as in games): if a wall, building, block or tree stands between the subject and the camera,
+// the camera moves in front of it, so a shot can never end up inside or behind scenery. Characters (userData.actor)
+// and see-through things (glows, fire, glass) never push the camera.
+const _ray = new THREE.Raycaster();
+const solid = (o: THREE.Object3D) => {
+  const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+  if (!(o as THREE.Mesh).isMesh || !m || (Array.isArray(m) ? m[0] : m).transparent || (o as THREE.Mesh).material instanceof THREE.MeshBasicMaterial) return false;
+  for (let p: THREE.Object3D | null = o; p; p = p.parent) if (p.userData?.actor) return false;
+  return true;
+};
+export const clearShot = (scene: THREE.Object3D, pos: V3, look: V3): V3 => {
+  const tgt = new THREE.Vector3(...look), dir = new THREE.Vector3(...pos).sub(tgt);
+  const dist = dir.length();
+  if (dist < 2) return pos;
+  dir.normalize();
+  scene.updateMatrixWorld();
+  _ray.set(tgt.clone().addScaledVector(dir, 1), dir);
+  _ray.near = 0;
+  _ray.far = dist - 1;
+  const hit = _ray.intersectObjects(scene.children, true).find(h => solid(h.object));
+  if (!hit) return pos;
+  const d = Math.max(1.4, 1 + hit.distance - 0.5);
+  return tgt.addScaledVector(dir, d).toArray() as V3;
 };
 const Cam: React.FC<{ pos: V3; look: V3; fov: number }> = ({ pos, look, fov }) => {
   const camera = useThree(s => s.camera) as THREE.PerspectiveCamera;
-  camera.position.set(...pos);
-  camera.fov = fov;
-  camera.updateProjectionMatrix();
-  camera.lookAt(...look);
+  const scene = useThree(s => s.scene);
+  const place = () => {
+    camera.position.set(...clearShot(scene, pos, look));
+    camera.fov = fov;
+    camera.updateProjectionMatrix();
+    camera.lookAt(...look);
+  };
+  place();
+  useFrame(place, -1);        // again right before drawing, once every child of this frame is in the scene
   return null;
 };
 const Stars: React.FC = () => {
