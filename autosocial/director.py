@@ -116,6 +116,7 @@ class Analysis(BaseModel):
     language: str
     short_worthy: bool
     payoff_complete: bool
+    nudity: bool
     short_title: str
 
 
@@ -141,6 +142,8 @@ Decide:
   "boat", "strip club", "glitch", "heist", "first impressions", "map", "graphics", "wildlife", "car crash").
 - language: two-letter code of the speech ("en", "hi", ...), "none" if no speech.
 - short_worthy: works ALONE as a 20-55 s vertical Short: instantly clear, payoff fast, no setup needed.
+- nudity: true if any frame shows nudity (bare breasts/genitals, e.g. strip clubs) or sexual acts. YouTube
+  age-restricts and demonetizes that, so such footage is never used.
 - payoff_complete: false if the footage ENDS before the payoff is shown (e.g. someone says "here he comes" or
   "swing first" and the clip stops before we see what happens, or the reaction is cut off). Check the last
   frame and the last seconds of the transcript. A moment we can't see the end of is useless.
@@ -316,6 +319,30 @@ class ItemEdit(BaseModel):
     music: Literal["none", "hype", "chill"]
 
 
+class Box(BaseModel):
+    x: float
+    y: float
+    w: float
+    h: float
+
+
+class Overlays(BaseModel):
+    has_facecam: bool
+    facecam: Box
+    stream_overlays: List[Box]
+
+
+OVERLAYS = """You look at frames from a Twitch/YouTube stream of GTA 6 for a video editor. Return, as boxes in
+0-1 coordinates of the frame (x, y = top-left corner, w, h = size):
+- facecam: the streamer's webcam (the real camera image of the person). has_facecam false if there is none
+  (then return any box).
+- stream_overlays: everything the STREAMER added on top of the game that a clean edit should hide: chat boxes,
+  alert/notification popups, follower/sub goal bars, donation tickers, social handles, sponsor logos, emote
+  walls, music widgets. Pad each box a little. Do NOT include the facecam itself, and NEVER the game's own UI
+  (minimap, wanted stars, money, health, mission text, game subtitles). Empty list if there are none.
+The frames are from the same clip; overlays usually stay in the same place."""
+
+
 class EditPlan(BaseModel):
     cold_open_music: Literal["hype", "chill", "none"]
     items: List[ItemEdit]
@@ -353,8 +380,9 @@ being spammy:
 - captions: GTA 6 shows its OWN subtitles for game dialogue (cutscenes, NPCs, phone calls). Only caption the
   STREAMER's own words (reactions, jokes) and only when they carry the moment. false when the words are mostly
   game dialogue, cutscene lines, mumbling, or not English/Hinglish. When in doubt: false.
-- zooms: 0-3 instant punch-ins at the exact second of a reaction or a reveal (target "face" on the facecam for
-  reactions if there is one, "center" for the action), dur 0.6-2.5 s, scale 1.25-1.8. Never during the setup.
+- zooms: target "face" = the streamer's facecam pops out bigger for their best reaction (only if there is a
+  facecam; 0-2 per item, at the exact second the reaction starts, dur 1-3 s). target "center" = a punch-in on
+  the action, only for a big visual reveal (0-1 per item, most items 0). Never during the setup.
 - popups: 0-2 big meme texts (max 5 words) at the payoff that ADD a joke or the punchline, never repeat the
   captions. Most items need 0 or 1.
 - sfx: 0-3 hits timed to the frame: "boom" on a payoff/shock, "ding" on a clever/correct thing, "riser" before a
@@ -827,6 +855,7 @@ class Director:
                     return
             why = (None if a["is_gta6"] else "not GTA 6 gameplay") or \
                   (None if a["payoff_complete"] else "the clip ends before the payoff") or \
+                  ("nudity (YouTube would age-restrict it)" if a["nudity"] else None) or \
                   (f"speech is {a['language']}" if langs and a["language"] not in langs + ["none", ""] else None) or \
                   (f"score {a['score']} below {cfg.get('dir_min_segment_score', 45)}"
                    if a["score"] < int(cfg.get("dir_min_segment_score", 45)) else None)
@@ -1069,9 +1098,34 @@ class Director:
             if s.get("facecam") is None:
                 box, kind = await asyncio.to_thread(detect_facecam, Path(s["path"]))
                 upd["facecam"] = box if kind == "stacked" and box and "fcx" in box else {}
+            if s.get("overlays") is None:
+                self._vstage(vid, f"Finding chat boxes and facecam {i + 1}/{len(segs)}", 6)
+                upd["overlays"] = await self._find_overlays(Path(s["path"]), s.get("duration") or 30)
+            if s.get("rows") is None:
+                from .media import timeline
+                rows = await asyncio.to_thread(timeline, Path(s["path"]), s.get("words") or upd.get("words") or [], [], 0)
+                upd["rows"] = [{"loud": r["loud"], "motion": r["motion"]} for r in rows]
             if upd:
                 _upd("dsegments", sid, **upd)
                 s.update(upd)
+
+    async def _find_overlays(self, path, dur):
+        frames = []
+        for i, f in enumerate((0.3, 0.7)):
+            frames.append(await asyncio.to_thread(frame, path, f * dur, path.with_name(f"{path.stem}_ov{i}.jpg"), 1280))
+        try:
+            r = await asyncio.to_thread(ask, OVERLAYS, [_img(p) for p in frames] + [{"type": "text", "text": "Find the boxes."}],
+                                        Overlays, self.cfg())
+            o = r.parsed_output.model_dump()
+            ok = lambda b: 0 <= b["x"] < 1 and 0 <= b["y"] < 1 and 0.02 < b["w"] <= 1 and 0.02 < b["h"] <= 1
+            return {"face": o["facecam"] if o["has_facecam"] and ok(o["facecam"]) else None,
+                    "blur": [b for b in o["stream_overlays"] if ok(b) and b["w"] * b["h"] < 0.25][:6]}
+        except Exception as e:
+            log(f"director: overlay finder failed: {e}", "warn")
+            return {"face": None, "blur": []}
+        finally:
+            for p in frames:
+                Path(p).unlink(missing_ok=True)
 
     async def _doctor_and_edit(self, vid, plan, segs):
         cfg = self.cfg()
@@ -1117,10 +1171,17 @@ class Director:
         if self.cfg().get("dir_captions", False) and ed.get("captions") and s.get("words"):
             fx["ass"] = longform.captions_ass(s["words"], a, b, work / f"cap{k}.ass")
         fc = s.get("facecam") or {}
-        fx["zooms"] = [(z["t"] - a, z["t"] - a + z["dur"],
-                        fc.get("fcx", 0.5) if z["target"] == "face" and fc else 0.5,
-                        fc.get("fcy", 0.5) if z["target"] == "face" and fc else 0.5, z["scale"])
-                       for z in ed.get("zooms", []) if a <= z["t"] < b]
+        ov = s.get("overlays") or {}
+        fx["overlays"] = ov
+        # "face" moments: the facecam pops out bigger (the signature move); "center": a rare punch-in
+        fx["pip"] = [(z["t"] - a, z["t"] - a + max(1.5, min(3.5, z["dur"] + 0.8)))
+                     for z in ed.get("zooms", []) if z["target"] == "face" and a <= z["t"] < b and ov.get("face")]
+        fx["zooms"] = [(z["t"] - a, z["t"] - a + z["dur"], 0.5, 0.5, min(1.35, z["scale"]))
+                       for z in ed.get("zooms", []) if z["target"] == "center" and a <= z["t"] < b][:1]
+        if it.get("mode") != "voiceover" and s.get("rows"):
+            from .media import dead_air
+            cut = dead_air(s["rows"], s.get("words") or [], a, b, min_sec=1.1)
+            fx["cuts"] = [(c0 - a, c1 - a) for c0, c1 in cut]
         fx["popups"] = [(p["t"] - a, p["t"] - a + max(0.8, p["dur"]), p["text"]) for p in ed.get("popups", []) if a <= p["t"] < b]
         fx["sfx"] = [(h["t"] - a, h["kind"], 0.55) for h in ed.get("sfx", []) if a <= h["t"] < b]
         mood = ed.get("music") or ("chill" if it.get("mode") == "voiceover" else "none")

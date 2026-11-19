@@ -216,8 +216,30 @@ def part(src: Path, a: float, b: float, out: Path, narr: Path | None = None, nar
     a = max(0.0, a)
     b = min(b, info["duration"]) if info["duration"] else b
     dur = max(1.0, b - a)
-    total = max(dur, narr_at + narr_len + 0.5) if narr else dur
-    hold = total - dur
+    # dead-air cuts (seconds from the part start): keep the rest, shift every effect time accordingly
+    cuts = sorted((max(0.0, c0), min(dur, c1)) for c0, c1 in (fx.get("cuts") or []) if c1 - c0 >= 0.5 and c0 < dur)
+    keep, p0 = [], 0.0
+    for c0, c1 in cuts:
+        if c0 - p0 > 0.3:
+            keep.append((p0, c0))
+        p0 = max(p0, c1)
+    if cuts and dur - p0 > 0.3:
+        keep.append((p0, dur))
+    if not keep:
+        cuts = []
+
+    def rm(t):
+        return t - sum(max(0.0, min(c1, t) - c0) for c0, c1 in cuts)
+    if cuts:
+        fx = dict(fx)
+        fx["zooms"] = [(rm(z0), rm(z1), *rest) for z0, z1, *rest in fx.get("zooms") or []]
+        fx["popups"] = [(rm(p0_), rm(p1_), txt) for p0_, p1_, txt in fx.get("popups") or []]
+        fx["sfx"] = [(rm(t_), k, vol) for t_, k, vol in fx.get("sfx") or []]
+        fx["pip"] = [(rm(p0_), rm(p1_)) for p0_, p1_ in fx.get("pip") or []]
+    dur_eff = sum(k1 - k0 for k0, k1 in keep) if keep else dur
+    sel = "+".join(f"between(t,{k0:.3f},{k1:.3f})" for k0, k1 in keep)
+    total = max(dur_eff, narr_at + narr_len + 0.5) if narr else dur_eff
+    hold = total - dur_eff
     tmp = out.with_suffix("")
     cmd = FF + ["-hwaccel", "cuda", "-ss", f"{a:.3f}", "-t", f"{dur:.3f}", "-i", str(src)]
     idx = 1
@@ -253,11 +275,44 @@ def part(src: Path, a: float, b: float, out: Path, narr: Path | None = None, nar
 
     v = (f"[0:v]scale={W}:{H}:force_original_aspect_ratio=decrease:flags=lanczos,"
          f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps={FPS},format=yuv420p")
+    if sel:
+        v += f",select='{sel}',setpts=N/{FPS}/TB"
     if fx.get("crop"):                          # trim the edges where chat boxes / alerts usually sit
         c = float(fx["crop"])
         v += f",crop=iw/{c}:ih/{c},scale={W}:{H}:flags=lanczos"
     if hold > 0.05:
         v += f",tpad=stop_mode=clone:stop_duration={hold:.3f}"
+    ov = fx.get("overlays") or {}
+
+    def px(bx):
+        x, y = int(max(0, bx["x"]) * W) // 2 * 2, int(max(0, bx["y"]) * H) // 2 * 2
+        w_ = int(min(bx["w"], 1 - max(0, bx["x"])) * W) // 2 * 2
+        h_ = int(min(bx["h"], 1 - max(0, bx["y"])) * H) // 2 * 2
+        return x, y, max(16, w_), max(16, h_)
+    blur = [bx for bx in ov.get("blur") or [] if bx.get("w", 0) > 0.02 and bx.get("h", 0) > 0.02][:6]
+    face = ov.get("face")
+    pips = [(p0_, p1_) for p0_, p1_ in fx.get("pip") or [] if p1_ > p0_ and p0_ < total] if face else []
+    if blur or pips:
+        n = len(blur) + (1 if pips else 0)
+        v += f",split={n + 1}[m0]" + "".join(f"[s{i}]" for i in range(n)) + ";"
+        last = "[m0]"
+        for i, bx in enumerate(blur):           # stream overlays (chat, alerts, goals) blurred, game untouched
+            x, y, w_, h_ = px(bx)
+            v += f"[s{i}]crop={w_}:{h_}:{x}:{y},gblur=sigma=16[bl{i}];{last}[bl{i}]overlay={x}:{y}[mb{i}];"
+            last = f"[mb{i}]"
+        if pips:                                # facecam pops out bigger on the reaction
+            x, y, w_, h_ = px(face)
+            pw = min(W * 0.40, w_ * 2.1)
+            pw = int(min(pw, H * 0.55 * w_ / max(1, h_))) // 2 * 2       # never taller than 55% of the frame
+            ph = int(pw * h_ / max(1, w_)) // 2 * 2
+            cxr, cyr = face["x"] + face["w"] / 2, face["y"] + face["h"] / 2
+            ox = 30 if cxr < 0.5 else W - pw - 42
+            oy = 30 if cyr < 0.5 else H - ph - 42
+            en = "+".join(f"between(t,{p0_:.3f},{p1_:.3f})" for p0_, p1_ in pips)
+            v += (f"[s{len(blur)}]crop={w_}:{h_}:{x}:{y},scale={pw}:{ph}:flags=lanczos,"
+                  f"pad={pw + 12}:{ph + 12}:6:6:white[pip];{last}[pip]overlay={ox}:{oy}:enable='{en}'[mp];")
+            last = "[mp]"
+        v += f"{last}null"
     zooms = [z for z in (fx.get("zooms") or []) if z[1] > z[0] and z[0] < total][:4]
     if zooms:
         v += f",split={len(zooms) + 1}[zb]" + "".join(f"[z{i}]" for i in range(len(zooms))) + ";"
@@ -273,9 +328,10 @@ def part(src: Path, a: float, b: float, out: Path, narr: Path | None = None, nar
         v += f"{last}null"
     if fx.get("ass"):
         v += f",ass='{_font(Path(fx['ass']))}':fontsdir='{_font(ASSETS / 'fonts')}'"
-    if chapter:                                 # title card: big, upper third, first ~2.8 s
-        v += "," + _lines(tmp.with_name(f"{tmp.name}_card"), wrap(chapter.upper(), 34, 2), FONT, 50, "white",
-                          "(w-tw)/2", "h*0.07", borderw=5).replace("x=(w-tw)/2:", "enable='between(t,0.12,2.9)':x=(w-tw)/2:")
+    if chapter:                                 # clean label, top-left, first ~3.4 s
+        v += (f",drawtext=fontfile='{_font(FONT_BOLD)}':textfile='{_txt(tmp.with_name(tmp.name + '_card.txt'), chapter.replace(chr(10), ' '))}':"
+              f"expansion=none:fontsize=40:fontcolor=white:box=1:boxcolor=black@0.68:boxborderw=18:x=42:y=42:"
+              f"enable='between(t,0.15,3.4)'")
     for i, (p0, p1, text) in enumerate(fx.get("popups") or []):
         if p0 >= total:
             continue
@@ -290,7 +346,8 @@ def part(src: Path, a: float, b: float, out: Path, narr: Path | None = None, nar
     n0, n1 = narr_at, narr_at + narr_len
     dk = (f"if(lt(t,{n0 - 0.3:.3f}),1,if(lt(t,{n0:.3f}),1-(1-{duck})*(t-{n0 - 0.3:.3f})/0.3,"
           f"if(lt(t,{n1:.3f}),{duck},if(lt(t,{n1 + 0.5:.3f}),{duck}+(1-{duck})*(t-{n1:.3f})/0.5,1))))")
-    au = [f"{sa}aresample=48000,aformat=channel_layouts=stereo,loudnorm=I=-17:TP=-2:LRA=11,"
+    au = [f"{sa}aresample=48000," + (f"aselect='{sel}',asetpts=N/SR/TB," if sel else "")
+          + "aformat=channel_layouts=stereo,loudnorm=I=-17:TP=-2:LRA=11,"
           + (f"volume='{dk}':eval=frame," if narr else "") + f"apad=whole_dur={total:.3f}[sa]"]
     mix = ["[sa]"]
     if narr:
