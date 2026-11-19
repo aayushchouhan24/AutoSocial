@@ -35,6 +35,7 @@ from .media import frame, probe, run, timeline, timeline_text
 from .transcribe import speech_language, transcribe
 from .music import credit as music_credit
 from .references import text as references_text
+from .analytics import text as analytics_text
 
 DIR = DATA / "director"
 SEG_DIR, VID_DIR, SRC_DIR = DIR / "segments", DIR / "videos", DIR / "sources"
@@ -224,6 +225,7 @@ class Plan(BaseModel):
     outro: str
     description: str
     tags: List[str]
+    comment: str
 
 
 class Plans(BaseModel):
@@ -283,6 +285,8 @@ For each channel you are given, plan one video:
   thumbnail that ADD to the title (never repeat it). thumb_segment_id + thumb_t: the frame for the thumbnail.
 - description: 2-3 sentences for YouTube (no chapters, no links; they are added automatically).
 - tags: 8-15 YouTube tags.
+- comment: the channel's own first comment under the video: one specific question that makes viewers reply
+  (about a moment in the video or what they'd do), max 25 words, no "let me know in the comments".
 
 Copy rules:
 """ + COPY_RULES
@@ -517,6 +521,8 @@ class Director:
         db.update("dvideos", {"status": {"$in": ["voicing", "rendering"]}}, status="planned")
         db.update("dvideos", {"status": "posting"}, status="ready")
         await asyncio.sleep(20)
+        from .render import fetch_openverse_sfx
+        asyncio.create_task(asyncio.to_thread(fetch_openverse_sfx))     # grow the SFX pack once at start
         await asyncio.gather(self._collect_loop(), self._work_loop(), self._daily_loop())
 
     # ------------------------------------------------------------ collect
@@ -1050,8 +1056,16 @@ class Director:
         return datetime.strptime(day, "%Y-%m-%d").replace(hour=int(hh), minute=int(mm), tzinfo=timezone.utc).timestamp()
 
     async def _daily_loop(self):
+        last_stats = 0
         while True:
             try:
+                if self.on() and _now() - last_stats > 6 * 3600:
+                    last_stats = _now()
+                    from . import analytics
+                    try:
+                        await asyncio.to_thread(analytics.refresh)
+                    except Exception as e:
+                        log(f"analytics refresh failed: {e}", "warn")
                 if self.on():
                     day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
                     if _now() >= self.post_time(day) - 5 * 3600 and self._needs_plan(day):
@@ -1059,6 +1073,10 @@ class Director:
                         try:
                             await asyncio.to_thread(references.refresh, self.cfg())
                             await asyncio.to_thread(music.ensure, 24)
+                            from .render import fetch_openverse_sfx
+                            await asyncio.to_thread(fetch_openverse_sfx)
+                            from . import analytics
+                            await asyncio.to_thread(analytics.learn, self.cfg())
                         except Exception as e:
                             log(f"director: reference study / music failed: {e}", "warn")
                         await self.plan_day(day)
@@ -1104,6 +1122,7 @@ class Director:
                 for a in accs)
                 + f"\n\nWHAT IS TRENDING:\n{self.trends_text()}"
                 + f"\n\nPLAYBOOK FROM THIS WEEK'S TOP GTA 6 VIDEOS (copy what works):\n{references_text()}"
+                + f"\n\nLEARNINGS FROM OUR OWN POSTED VIDEOS (real views and retention; follow them):\n{analytics_text()}"
                 + "\n\nSTREAMS AND VIDEOS WE WATCHED (digests):\n"
                 + self.digests_text()
                 + f"\n\nLIBRARY ({len(lib)} pieces, best first; 'from source N' = cut from digest N):\n"
@@ -1452,6 +1471,24 @@ class Director:
             _upd("dvideos", vid, status="rendering", voice_lines={n: str(p) for n, (p, _) in vo.items()})
             parts, chapters, t, t0, done, bounds = [], [], 0.0, _now(), [], []
             mstate = {"used": []}
+            # motion design (Remotion): title reveal, a lower-third or countdown number per moment, end card
+            self._vstage(vid, "Motion graphics: titles, lower-thirds, end card", 17, n_items * 30 + 300)
+            brand = v.get("account_name")
+            mjobs, mo = [], {}
+            mjobs.append(("TitleReveal", {"title": plan["title"], "channel": brand, "seconds": 3.5}, work / "mg_title.mov"))
+            for k, it in enumerate(plan["items"]):
+                s_ = segs[it["segment_id"]]
+                num = re.match(r"\s*#?\s*(\d{1,2})\b", it.get("chapter") or "")
+                if plan.get("format") == "countdown" and num:
+                    mjobs.append(("NumberReveal", {"number": num.group(1), "title": it.get("card") or it["chapter"],
+                                                   "channel": brand, "seconds": 3}, work / f"mg_{k}.mov"))
+                else:
+                    mjobs.append(("LowerThird", {"who": s_.get("channel") or "", "text": it.get("card") or it["chapter"],
+                                                 "channel": brand, "seconds": 4}, work / f"mg_{k}.mov"))
+            mjobs.append(("EndCard", {"line": (plan.get("outro") or "New GTA 6 videos every day")[:60],
+                                      "channelName": brand or "", "channel": brand, "seconds": 6}, work / "mg_end.mov"))
+            done_mg = await asyncio.to_thread(longform.motion_batch, mjobs, work)
+            mo = {Path(o).name: Path(o) for o in done_mg}
             self._vstage(vid, "Rendering the cold open", 18, n_items * 30 + 30)
             # cold open: ONE ~6 s teaser of the video's best moment (quick cuts between unrelated clips confuse),
             # with the hook as a small card, then straight into the first moment
@@ -1465,6 +1502,8 @@ class Director:
                 if mood != "none" else {"overlays": tseg.get("overlays") or {}}     # chat blurred here too
             hfx["nofade"] = True
             hfx["who"] = tseg.get("channel")
+            if "mg_title.mov" in mo:
+                hfx["overlay"] = (mo["mg_title.mov"], max(0.0, (tb - ta) - 3.6))
             hp = work / "p000.mp4"
             hook_card = None if vo.get("hook") else (plan.get("hook") or "")[:70] or None
             hd = await asyncio.to_thread(longform.part, mont, ta, tb, hp, *(vo.get("hook") or (None, 0)),
@@ -1501,6 +1540,8 @@ class Director:
                         fx["sting"] = (st["path"], pos)
                         mstate["sting_pos"] = (pos + 3.0) % max(60, (st.get("duration") or 180) - 40)
                 fx["nofade"], fx["who"] = True, s.get("channel")
+                if f"mg_{k}.mov" in mo:
+                    fx["overlay"] = (mo[f"mg_{k}.mov"], 0.1)
                 p = work / f"p{k + 1:03d}.mp4"
                 d = await asyncio.to_thread(longform.part, Path(s["path"]), a, b, p, narr, nl, 0.3,
                                             it.get("card") or it["chapter"], credit(s), True, duck, fx)
@@ -1513,7 +1554,8 @@ class Director:
             still = await asyncio.to_thread(frame, Path(ts_["path"]), plan["thumb_t"], work / "still.jpg", 1920)
             op = work / "p999.mp4"
             t += await asyncio.to_thread(longform.still, still, op, *(vo.get("outro") or (None, 0)),
-                                         (None if vo.get("outro") else plan.get("outro")) or "NEW GTA 6 VIDEOS EVERY DAY")
+                                         (None if vo.get("outro") else plan.get("outro")) or "NEW GTA 6 VIDEOS EVERY DAY",
+                                         mo.get("mg_end.mov"))
             parts.append(op)
             self._vstage(vid, "Joining with transitions", 96, 120, parts=done)
             starts = await asyncio.to_thread(longform.concat_xfade, parts, work / "final.mp4")
@@ -1528,7 +1570,7 @@ class Director:
                 await asyncio.to_thread(longform.preview, final, work / "preview.mp4")
             except Exception as e:
                 log(f"director: preview failed (the full video still works): {e}", "warn")
-            for p in parts + [still] + list(work.glob("cap*.ass")):
+            for p in parts + [still] + list(work.glob("cap*.ass")) + list(work.glob("mg_*.mov")):
                 Path(p).unlink(missing_ok=True)
             for p, _ in vo.values():
                 p.unlink(missing_ok=True)
@@ -1632,7 +1674,37 @@ class Director:
             yt.thumbnails().set(videoId=resp["id"], media_body=MediaFileUpload(v["thumb_path"], mimetype="image/jpeg")).execute()
         except Exception as e:
             log(f"director: custom thumbnail not set on {acc['name']} (channel may need phone verification): {str(e)[-160:]}", "warn")
+        if publisher.has_scope(acc, "https://www.googleapis.com/auth/youtube.force-ssl"):
+            self._playlist_and_comment(yt, acc, resp["id"], plan)
         return resp["id"], f"https://youtu.be/{resp['id']}"
+
+    PLAYLISTS = {"compilation": "GTA 6 Streamer Moments", "stream_story": "GTA 6 Stream Stories",
+                 "countdown": "GTA 6 Top Lists", "explainer": "GTA 6 Explained", "versus": "GTA 6 Versus",
+                 "guide": "GTA 6 Guides & Tips"}
+
+    def _playlist_and_comment(self, yt, acc, video_id, plan):
+        """Packaging after upload: the video joins its format's playlist (created once per channel) and the
+        channel posts the first comment. (The API can't pin comments or set end screens: those stay manual.)"""
+        try:
+            name = self.PLAYLISTS.get(plan.get("format"), "GTA 6 Videos")
+            pls = dict(db.find_one("accounts", {"id": acc["id"]}).get("playlists") or {})
+            pid = pls.get(name)
+            if not pid:
+                r = yt.playlists().insert(part="snippet,status", body={
+                    "snippet": {"title": name, "description": f"{name}: new GTA 6 videos every day."},
+                    "status": {"privacyStatus": "public"}}).execute()
+                pid = pls[name] = r["id"]
+                db.update("accounts", {"id": acc["id"]}, playlists=pls)
+            yt.playlistItems().insert(part="snippet", body={"snippet": {
+                "playlistId": pid, "resourceId": {"kind": "youtube#video", "videoId": video_id}}}).execute()
+        except Exception as e:
+            log(f"director: playlist step failed on {acc['name']}: {str(e)[-200:]}", "warn")
+        try:
+            if plan.get("comment"):
+                yt.commentThreads().insert(part="snippet", body={"snippet": {
+                    "videoId": video_id, "topLevelComment": {"snippet": {"textOriginal": plan["comment"][:500]}}}}).execute()
+        except Exception as e:
+            log(f"director: first comment failed on {acc['name']}: {str(e)[-200:]}", "warn")
 
     # ------------------------------------------------------------ cleanup
     def cleanup(self):
@@ -1677,7 +1749,9 @@ def panel(director):
     stats = {}
     for s in segs:
         stats[s["status"]] = stats.get(s["status"], 0) + 1
+    ld = db.col("dtrends").find_one({"_id": "learnings"}) or {}
     return {"on": director.on(), "busy": director.busy, "videos": vids,
+            "learnings": ld.get("learnings"), "learnings_ts": ld.get("ts"),
             "links": sorted(db.find("dlinks", {}, sort=[("id", -1)], limit=60),
                             key=lambda l: ({"scanning": 0, "new": 1}.get(l["status"], 2), -(l.get("priority") or 0), -l["id"])),
             "scans_today": director._scans_today(), "scans_cap": int(director.cfg().get("dir_youtube_scans_per_day", 24)),

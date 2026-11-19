@@ -14,7 +14,7 @@ REGION=us-east-1
 INSTANCE=${AUTOSOCIAL_INSTANCE:-i-0b882feec603d5e07}
 APP=/home/ubuntu/autosocial/app
 KEY="$HOME/.ssh/autosocial_eic"
-DEPLOYABLE='^(autosocial/|assets/|run\.py$|requirements\.txt$)'
+DEPLOYABLE='^(autosocial/|assets/|motion/|run\.py$|requirements\.txt$)'
 
 say() { printf '\033[1;36m[deploy]\033[0m %s\n' "$*" >&2; }
 die() { printf '\033[1;31m[deploy] %s\033[0m\n' "$*" >&2; exit 1; }
@@ -65,7 +65,8 @@ scp -q -i "$KEY" -o BatchMode=yes "$TMP/list" "ubuntu@$IP:/tmp/autosocial-deploy
 scp -q -i "$KEY" -o BatchMode=yes "$TMP/del" "ubuntu@$IP:/tmp/autosocial-deploy.del"
 REQ=0; printf '%s\n' "${CHANGED[@]}" | grep -qx requirements.txt && REQ=1
 
-"${SSH[@]}" "REQ=$REQ SHA=$NEW bash -s" <<'REMOTE'
+NPM=0; printf '%s\n' "${CHANGED[@]}" | grep -qx motion/package.json && NPM=1
+"${SSH[@]}" "REQ=$REQ NPM=$NPM SHA=$NEW bash -s" <<'REMOTE'
 set -euo pipefail
 cd /home/ubuntu/autosocial/app
 B=~/autosocial/deploy-backups/$(date +%Y%m%d-%H%M%S); mkdir -p "$B"
@@ -75,6 +76,10 @@ sudo systemctl stop autosocial
 tar xzf /tmp/autosocial-deploy.tgz
 grep -v '^$' /tmp/autosocial-deploy.del | while read -r f; do rm -f "$f"; done || true
 if [ "$REQ" = 1 ]; then /home/ubuntu/autosocial/venv/bin/pip install -q -r requirements.txt; fi
+# motion graphics (Remotion): install node packages when package.json changed or they're missing
+if [ -f motion/package.json ] && { [ "$NPM" = 1 ] || [ ! -d motion/node_modules ]; }; then
+  (cd motion && npm install --no-audit --no-fund --silent)
+fi
 echo "$SHA" > DEPLOYED_SHA
 sudo systemctl start autosocial
 for i in $(seq 1 30); do

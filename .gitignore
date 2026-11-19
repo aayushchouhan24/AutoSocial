@@ -30,3 +30,4 @@ graphify-out/
 *.log
 Thumbs.db
 .DS_Store
+node_modules/

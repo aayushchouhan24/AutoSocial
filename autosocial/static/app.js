@@ -410,6 +410,10 @@ function dvideoCard(v) {
       <div class="row" style="gap:6px;justify-content:space-between"><span class="row" style="gap:6px">${dbadge(v.status)}${v.score ? `<span class="badge ${v.score >= 75 ? "ok" : v.score >= 60 ? "info" : "warn"}">critic ${v.score}</span>` : ""}${v.qa ? `<span class="badge ${v.qa.score >= 75 ? "ok" : v.qa.score >= 60 ? "info" : "warn"}" title="${esc(v.qa.summary || "")}">QA ${v.qa.score}</span>` : ""}</span>
         <span class="muted xs">${esc(v.account_name)} · ${esc(when)} · ${v.duration ? fmtDur(v.duration) : "~" + fmtDur(planned) + " planned"}</span></div>
       <div class="vtitle" style="font-size:14px">${esc(p.title || "Untitled")}</div>
+      ${v.analytics ? (() => { const a = v.analytics, r = a.retention || [];
+        const pts = r.map(([x, y]) => `${(x * 200).toFixed(1)},${(40 - Math.min(1.2, y) / 1.2 * 40).toFixed(1)}`).join(" ");
+        return `<div class="row xs" style="gap:10px"><b>${Number(a.viewCount || 0).toLocaleString()} views</b>${a.avg_view_pct != null ? `<span>${Math.round(a.avg_view_pct)}% watched</span>` : ""}${a.subs != null ? `<span>+${a.subs} subs</span>` : ""}<span>${a.likeCount || 0} likes · ${a.commentCount || 0} comments</span>
+          ${pts ? `<svg viewBox="0 0 200 40" width="120" height="24" style="vertical-align:middle"><polyline points="${pts}" fill="none" stroke="var(--info)" stroke-width="2"/></svg><span class="muted">retention</span>` : ""}</div>`; })() : ""}
       <div class="muted sm">${p.format ? `<span class="badge">${esc(p.format.replace("_", " "))}</span> ` : ""}${esc(p.angle || "")}</div>
       ${busy ? `<div class="dprog"><i style="width:${v.progress || 0}%"></i></div><div class="muted xs">${esc(v.stage || "Starting")} · ${v.progress || 0}%${v.eta ? " · about " + fmtEta(v.eta) + " left" : ""}${parts.size ? ` · ${parts.size}/${(p.items || []).length} chapters done (watch them below)` : ""}</div>`
         : v.status === "planned" ? `<div class="muted xs">Waiting to be made (voiceover + render take about ${Math.round((p.items || []).length * 0.5 + 3)} min)</div>` : ""}
@@ -488,6 +492,8 @@ async function loadDirector() {
       <form id="dlink" class="row" style="flex:1;min-width:260px"><input class="input" name="url" placeholder="Paste a Twitch clip/VOD or YouTube stream/gameplay link" style="flex:1;min-width:200px"><button class="btn">Add</button></form>
       <div class="row"><button class="btn outline" id="dcollect">Find footage now</button><button class="btn outline" id="dplan">Plan today now</button></div></div>
       <div class="muted xs" style="margin-top:8px">Footage comes from your good live clips, the most-viewed Twitch GTA 6 clips, your YouTube creators' past streams and long gameplay found on YouTube. News and review videos are used only to see what's trending, never as footage.</div></div>
+    ${d.learnings ? `<div class="card"><div class="card-head"><h2>What we learned from our own videos</h2><span class="muted xs">updated ${ago(d.learnings_ts)}, used by every new plan</span></div>
+      <div class="dlearn">${Object.entries(d.learnings).map(([k, xs]) => `<div><div class="xs muted" style="text-transform:uppercase;margin-bottom:4px">${esc(k.replace("_", " "))}</div><ul class="sm" style="margin:0;padding-left:18px">${xs.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>`).join("")}</div></div>` : ""}
     <h2 style="margin:20px 0 10px">Today</h2>
     ${today.length ? `<div class="dvid-grid">${today.map(dvideoCard).join("")}</div>` : `<div class="empty"><b>No long videos planned yet today</b>They're planned automatically 5 hours before posting time once 8+ moments are ready (now ${d.library_ready}).</div>`}
     ${older.length ? `<h2 style="margin:24px 0 10px">Earlier</h2><div class="dvid-grid">${older.map(dvideoCard).join("")}</div>` : ""}
@@ -518,7 +524,8 @@ async function loadAccounts() {
   const list = accounts.map(a => `<div class="acc">
       <div class="pf">${PF[a.platform]}</div>
       <div style="min-width:0"><div class="truncate" style="font-weight:500">${esc(a.name || a.platform)}</div>
-        <div class="muted sm">${a.platform === "export" ? "Saves mp4 + caption to data/export for manual posting" : `${a.platform} · ${a.slots.length} posts a day`}</div></div>
+        <div class="muted sm">${a.platform === "export" ? "Saves mp4 + caption to data/export for manual posting" : `${a.platform} · ${a.slots.length} posts a day`}
+          ${a.platform === "youtube" ? (a.full_access ? ` · <span class="badge ok">analytics + playlists</span>` : ` · <span class="badge warn">upload only: reconnect for analytics</span>`) : ""}</div></div>
       <div class="controls">
         ${a.platform !== "export" ? `<input class="input" style="width:230px" data-slots="${a.id}" value="${esc(a.slots.join(", "))}" title="Daily posting times, 24h" placeholder="10:00, 19:00">` : ""}
         ${a.platform === "youtube" ? `<select class="input" data-priv="${a.id}">${["public", "unlisted", "private"].map(p => `<option ${a.privacy === p ? "selected" : ""}>${p}</option>`).join("")}</select>` : ""}
@@ -537,8 +544,11 @@ async function loadAccounts() {
         </ol>
         <div class="foot">
           ${youtube_client ? "" : `<input class="input" type="file" accept=".json,application/json" id="yt-file">`}
-          <button class="btn" id="yt-connect" ${youtube_client ? "" : "disabled"}>Connect a YouTube channel</button>
-          <span class="muted xs">Opens Google sign-in in your browser. Connect as many channels as you like.</span>
+          <button class="btn" id="yt-connect" ${youtube_client ? "" : "disabled"}>Connect / reconnect a YouTube channel</button>
+          <div id="yt-paste" style="display:none;gap:6px;width:100%">
+            <span class="sm">After you approve, the browser goes to a <b>localhost</b> page that doesn't load. Copy that page's full address and paste it here:</span>
+            <div class="row"><input class="input" id="yt-url" placeholder="http://localhost:8765/?state=...&code=..." style="flex:1"><button class="btn" id="yt-finish">Finish</button></div></div>
+          <span class="muted xs">Sign in with the Google account that owns the channel. Reconnecting an existing channel adds analytics, playlists and comments.</span>
         </div>
       </div>
       <div class="card connector">
@@ -569,10 +579,16 @@ async function loadAccounts() {
     toast("Google client saved."); loadAccounts();
   });
   $("#yt-connect").onclick = async () => {
-    const b = $("#yt-connect"); b.disabled = true; b.textContent = "Waiting for Google sign-in...";
-    try { await api("/api/accounts/youtube/connect", { method: "POST" }); toast("YouTube channel connected."); }
-    finally { loadAccounts(); }
+    const { url } = await api("/api/accounts/youtube/auth_url", { method: "POST" });
+    window.open(url, "_blank", "noopener");
+    $("#yt-paste").style.display = "grid"; $("#yt-url").focus();
   };
+  $("#yt-finish") && ($("#yt-finish").onclick = async () => {
+    const u = $("#yt-url").value.trim(); if (!u) return toast("Paste the localhost address first.", true);
+    const b = $("#yt-finish"); b.disabled = true; b.textContent = "Connecting...";
+    try { await api("/api/accounts/youtube/finish", { method: "POST", body: { url: u } }); toast("YouTube channel connected with analytics + playlists."); }
+    finally { loadAccounts(); }
+  });
   $("#ig-connect").onclick = async () => {
     const t = $("#ig-token").value.trim(); if (!t) return toast("Paste a token first.", true);
     const b = $("#ig-connect"); b.disabled = true; b.textContent = "Checking token...";

@@ -23,7 +23,11 @@ from .config import per_source
 from .events import log, publish
 
 YT_SCOPES = ["https://www.googleapis.com/auth/youtube.upload",
-             "https://www.googleapis.com/auth/youtube.readonly"]
+             "https://www.googleapis.com/auth/youtube.readonly",
+             "https://www.googleapis.com/auth/youtube.force-ssl",          # playlists + comments
+             "https://www.googleapis.com/auth/yt-analytics.readonly"]      # retention, watch time
+YT_FULL = set(YT_SCOPES)
+_pending_flows = {}
 IG_VER = "v23.0"
 
 
@@ -36,6 +40,8 @@ def accounts(enabled_only=False):
 
 def public_account(a):
     a = dict(a)
+    if a.get("platform") == "youtube":
+        a["full_access"] = has_scope(a, "https://www.googleapis.com/auth/yt-analytics.readonly")
     a.pop("credentials", None)
     return a
 
@@ -79,11 +85,63 @@ def youtube_connect():
                                       slots=db.FIELDS["accounts"]["slots"], privacy="public", created_at=time.time()))
 
 
+def youtube_auth_url():
+    """Step 1 of connecting from the panel: Google's consent page. After approving, the browser goes to a
+    localhost address that doesn't load; the user pastes that address back (desktop OAuth clients can only
+    redirect to localhost)."""
+    from google_auth_oauthlib.flow import Flow
+    flow = Flow.from_client_secrets_file(str(YT_CLIENT_SECRET), scopes=YT_SCOPES, redirect_uri="http://localhost:8765/")
+    url, state = flow.authorization_url(access_type="offline", prompt="consent", include_granted_scopes="true")
+    _pending_flows[state] = (flow, time.time())
+    for k in [k for k, (_, t) in _pending_flows.items() if time.time() - t > 3600]:
+        _pending_flows.pop(k, None)
+    return url
+
+
+def youtube_finish(pasted: str):
+    """Step 2: the pasted localhost address (or just the code) -> tokens -> channel saved as an account."""
+    from urllib.parse import parse_qs, urlparse
+    q = parse_qs(urlparse(pasted.strip()).query)
+    code, state = (q.get("code") or [pasted.strip()])[0], (q.get("state") or [None])[0]
+    if state not in _pending_flows:
+        if len(_pending_flows) != 1:
+            raise ValueError("this sign-in link expired; click Connect again")
+        state = next(iter(_pending_flows))
+    flow, _ = _pending_flows.pop(state)
+    flow.fetch_token(code=code)
+    return _save_youtube(flow.credentials)
+
+
+def _save_youtube(creds):
+    from googleapiclient.discovery import build
+    yt = build("youtube", "v3", credentials=creds, cache_discovery=False)
+    items = yt.channels().list(part="snippet", mine=True).execute().get("items", [])
+    if not items:
+        raise RuntimeError("this Google account has no YouTube channel")
+    ch = items[0]
+    scopes = sorted(creds.scopes or YT_SCOPES)
+    existing = db.find_one("accounts", {"platform": "youtube", "external_id": ch["id"]})
+    if existing:
+        db.update("accounts", {"id": existing["id"]}, credentials=creds.to_json(), name=ch["snippet"]["title"], scopes=scopes)
+        return existing["id"]
+    return db.insert("accounts", dict(platform="youtube", name=ch["snippet"]["title"], external_id=ch["id"],
+                                      credentials=creds.to_json(), enabled=1, scopes=scopes,
+                                      slots=db.FIELDS["accounts"]["slots"], privacy="public", created_at=time.time()))
+
+
+def has_scope(acc, scope):
+    try:
+        return scope in (json.loads(acc["credentials"]).get("scopes") or acc.get("scopes") or [])
+    except Exception:
+        return False
+
+
 def _yt_client(acc):
     from google.auth.transport.requests import Request
     from google.oauth2.credentials import Credentials
     from googleapiclient.discovery import build
-    creds = Credentials.from_authorized_user_info(json.loads(acc["credentials"]), YT_SCOPES)
+    # the token's own scopes (older connections only have upload + readonly)
+    creds = Credentials.from_authorized_user_info(json.loads(acc["credentials"]))
     if not creds.valid and creds.refresh_token:
         creds.refresh(Request())
         db.update("accounts", {"id": acc["id"]}, credentials=creds.to_json())

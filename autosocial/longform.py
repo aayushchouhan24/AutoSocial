@@ -263,6 +263,10 @@ def part(src: Path, a: float, b: float, out: Path, narr: Path | None = None, nar
             cmd += ["-i", str(p)]
             sfx_in.append((idx, t_, vol))
             idx += 1
+    oi = None
+    if fx.get("overlay") and Path(fx["overlay"][0]).exists():     # Remotion motion graphic (alpha)
+        cmd += ["-i", str(fx["overlay"][0])]
+        oi, idx = idx, idx + 1
     sti = None
     if fx.get("sting") and fx["sting"][0]:
         cmd += ["-ss", f"{fx['sting'][1]:.2f}", "-i", str(fx["sting"][0])]
@@ -330,6 +334,11 @@ def part(src: Path, a: float, b: float, out: Path, narr: Path | None = None, nar
         v += f"{last}null"
     if fx.get("ass"):
         v += f",ass='{_font(Path(fx['ass']))}':fontsdir='{_font(ASSETS / 'fonts')}'"
+    if oi is not None:                          # motion graphic replaces the drawtext lower-third
+        st0 = float(fx["overlay"][1])
+        v += (f"[pre_ov];[{oi}:v]format=yuva420p,setpts=PTS-STARTPTS+{st0:.3f}/TB[ov];"
+              f"[pre_ov][ov]overlay=0:0:eof_action=pass")
+        chapter = None
     if chapter:                                 # animated lower-third, top-left: slides in, holds, fades
         slide = "if(lt(t,0.12),-1600,if(lt(t,0.42),42-(1-(t-0.12)/0.3)*(1-(t-0.12)/0.3)*700,42))"
         fade = "if(lt(t,3.2),1,max(0,1-(t-3.2)/0.35))"
@@ -402,17 +411,22 @@ def montage(flashes, out: Path, each=2.2, music=None):
     return out
 
 
-def still(img: Path, out: Path, narr: Path | None, narr_len: float, text: str):
+def still(img: Path, out: Path, narr: Path | None, narr_len: float, text: str, overlay: Path | None = None):
     """Outro card: blurred thumbnail frame, big text, narration."""
-    total = max(4.0, narr_len + 1.2)
+    total = max(6.0 if overlay else 4.0, narr_len + 1.2)
     cmd = FF + ["-loop", "1", "-t", f"{total:.3f}", "-i", str(img)]
     cmd += ["-i", str(narr)] if narr else ["-f", "lavfi", "-t", f"{total:.3f}", "-i", "anullsrc=r=48000:cl=stereo"]
-    lines = wrap(text, 22, 2)
-    n = lines.count("\n") + 1
-    txt = _lines(out.with_name(out.stem + "_t"), lines, FONT, 96, "#FFE600", "(w-tw)/2", f"(h-{n}*104)/2", borderw=8)
-    v = (f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},boxblur=24:2,eq=brightness=-0.12,"
-         f"{txt},fps={FPS},format=yuv420p,fade=t=in:st=0:d=0.3,"
-         f"fade=t=out:st={total - 0.5:.3f}:d=0.5[v]")
+    if overlay and Path(overlay).exists():
+        cmd += ["-i", str(overlay)]
+        text = ""                               # the end card carries the text
+    v = f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},boxblur=24:2,eq=brightness=-0.12"
+    if text:
+        lines = wrap(text, 22, 2)
+        n = lines.count("\n") + 1
+        v += "," + _lines(out.with_name(out.stem + "_t"), lines, FONT, 96, "#FFE600", "(w-tw)/2", f"(h-{n}*104)/2", borderw=8)
+    if overlay and Path(overlay).exists():          # Remotion end card (subscribe + watch-next frame)
+        v += "[bs];[2:v]format=yuva420p[ec];[bs][ec]overlay=0:0:eof_action=pass"
+    v += f",fps={FPS},format=yuv420p,fade=t=in:st=0:d=0.3,fade=t=out:st={total - 0.5:.3f}:d=0.5[v]"
     a = (f"[1:a]aresample=48000,aformat=channel_layouts=stereo,loudnorm=I=-14:TP=-1.5,adelay=300|300,"
          f"apad=whole_dur={total:.3f},afade=t=out:st={total - 0.4:.3f}:d=0.4[a]")
     run(cmd + ["-filter_complex", v + ";" + a, "-map", "[v]", "-map", "[a]", "-t", f"{total:.3f}", *_venc(), *AUD,
@@ -431,6 +445,34 @@ def preview(src: Path, out: Path):
     except Exception:
         run(head + ["-c:v", "libx264", "-preset", "veryfast", "-crf", "26"] + tail, timeout=3600)
     return out
+
+
+MOTION_DIR = ASSETS.parent / "motion"
+
+
+def motion_batch(items, work: Path, concurrency=4):
+    """Render Remotion overlays (transparent ProRes 4444) for one video in one go: items = [(id, props, out)].
+    Returns the set of outputs that rendered. Missing Node/Remotion = empty set (drawtext fallback)."""
+    import json as _json
+    import subprocess as _sp
+    if not (MOTION_DIR / "node_modules").exists() or not items:
+        return set()
+    job = work / "motion_job.json"
+    job.write_text(_json.dumps({"concurrency": concurrency,
+                                "items": [{"id": i, "props": p, "out": str(o)} for i, p, o in items]}), encoding="utf8")
+    try:
+        r = _sp.run(["node", str(MOTION_DIR / "render.mjs"), str(job)], cwd=str(MOTION_DIR), capture_output=True,
+                    text=True, timeout=3600)
+        out = [l for l in r.stdout.splitlines() if l.startswith("{")]
+        res = _json.loads(out[-1]) if out else {"done": [], "failed": [{"error": (r.stderr or "")[-300:]}]}
+        if res.get("failed"):
+            log(f"motion: {len(res['failed'])} overlays failed: {str(res['failed'][0])[:200]}", "warn")
+        return set(res.get("done") or [])
+    except Exception as e:
+        log(f"motion: render failed: {e}", "warn")
+        return set()
+    finally:
+        job.unlink(missing_ok=True)
 
 
 TRANSITIONS = ["smoothleft", "fadeblack", "zoomin", "slideleft", "fade", "smoothright", "circleopen"]

@@ -30,11 +30,49 @@ def ensure_sfx():
 
 
 def sfx_path(kind):
-    for ext in (".mp3", ".wav"):
-        p = SFX_DIR / f"{kind}{ext}"
-        if p.exists():
-            return p
-    return None
+    """A sound for this kind: the licensed pack (assets/sfx) plus CC0 variants from Openverse (data/sfx/<kind>/),
+    picked at random so the same whoosh doesn't repeat all video. Synthesized .wav only as a last resort."""
+    import random
+    from .config import DATA
+    pool = [p for p in [SFX_DIR / f"{kind}.mp3"] + sorted((DATA / "sfx" / kind).glob("*.mp3")) if p.exists()]
+    if pool:
+        return random.choice(pool)
+    p = SFX_DIR / f"{kind}.wav"
+    return p if p.exists() else None
+
+
+OPENVERSE = {"whoosh": "whoosh", "impact": "cinematic impact", "boom": "boom hit", "riser": "riser",
+             "ding": "ding", "scratch": "record scratch", "bass": "bass drop", "buzzer": "wrong buzzer"}
+
+
+def fetch_openverse_sfx(per_kind=4):
+    """Grow the SFX pack with CC0 (public-domain, no attribution) sounds from Openverse. Safe to call often."""
+    import httpx
+    from .config import DATA
+    got = 0
+    for kind, q in OPENVERSE.items():
+        d = DATA / "sfx" / kind
+        d.mkdir(parents=True, exist_ok=True)
+        if len(list(d.glob("*.mp3"))) >= per_kind:
+            continue
+        try:
+            r = httpx.get("https://api.openverse.org/v1/audio/", params={"q": q, "license": "cc0", "page_size": 20},
+                          timeout=30).json()
+            for it in r.get("results", []):
+                if len(list(d.glob("*.mp3"))) >= per_kind:
+                    break
+                if not (300 <= (it.get("duration") or 0) <= 4000) or not str(it.get("url", "")).endswith(".mp3"):
+                    continue
+                f = d / f"ov_{it['id']}.mp3"
+                b = httpx.get(it["url"], timeout=60, follow_redirects=True)
+                if b.status_code == 200 and len(b.content) > 4000:
+                    f.write_bytes(b.content)
+                    got += 1
+        except Exception as e:
+            log(f"openverse sfx {kind}: {e}", "warn")
+    if got:
+        log(f"sfx: +{got} CC0 sounds from Openverse")
+    return got
 
 
 def encoder():

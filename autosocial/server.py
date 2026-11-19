@@ -370,6 +370,27 @@ async def youtube_connect():
     return {"ok": True, "id": aid}
 
 
+@app.post("/api/accounts/youtube/auth_url")
+def youtube_auth_url():
+    if not publisher.youtube_has_client():
+        raise HTTPException(400, "upload your Google OAuth client file first")
+    return {"url": publisher.youtube_auth_url()}
+
+
+class PastedUrl(BaseModel):
+    url: str
+
+
+@app.post("/api/accounts/youtube/finish")
+async def youtube_finish(p: PastedUrl):
+    try:
+        aid = await asyncio.to_thread(publisher.youtube_finish, p.url)
+    except Exception as e:
+        raise HTTPException(400, f"YouTube connect failed: {e}")
+    events.log("YouTube channel connected (with analytics + playlists)")
+    return {"ok": True, "id": aid}
+
+
 @app.post("/api/accounts/instagram/connect")
 async def instagram_connect(t: TokenIn):
     try:
