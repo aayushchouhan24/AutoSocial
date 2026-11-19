@@ -21,6 +21,7 @@ FUNCS = {                  # job kind -> "module:function"
     "render_short": "autosocial.render:render",
     "scenes": "autosocial.scenes:_node_render",
     "motion": "autosocial.longform:_motion_batch_here",
+    "part": "autosocial.longform:part",
 }
 _alive = {"at": 0.0, "name": None}
 JOBS = os.getenv("JOB_PREFIX", "jobs").strip("/")     # S3 folder for job files (tests use their own)
@@ -231,15 +232,30 @@ def work_forever(slots=None):
         time.sleep(1)
 
 
-def _paths(x):
-    if isinstance(x, Path):
+def files_in(*xs):
+    """Existing data files named anywhere in xs (Path or str), minus the shared folders the worker already has."""
+    shared = [DATA / s for s in SHARED]
+    out = []
+    for x in _paths(xs, strings=True):
+        try:
+            p = Path(x)
+            if p.is_absolute() and p.is_file() and p.is_relative_to(DATA) and not any(p.is_relative_to(s) for s in shared) \
+                    and p not in out:
+                out.append(p)
+        except (OSError, ValueError):
+            pass
+    return out
+
+
+def _paths(x, strings=False):
+    if isinstance(x, Path) or (strings and isinstance(x, str) and len(x) < 1024):
         yield x
     elif isinstance(x, (list, tuple, set)):
         for v in x:
-            yield from _paths(v)
+            yield from _paths(v, strings)
     elif isinstance(x, dict):
         for v in x.values():
-            yield from _paths(v)
+            yield from _paths(v, strings)
 
 
 if __name__ == "__main__":

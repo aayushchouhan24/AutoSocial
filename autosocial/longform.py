@@ -453,12 +453,17 @@ MOTION_DIR = ASSETS.parent / "motion"
 
 
 def motion_batch(items, work: Path, concurrency=4):
-    """Remotion overlays for one video: on the worker server when one is alive, else here."""
+    """Remotion overlays for one video (flat 2D, no GPU needed): on the worker server when one is alive, else here,
+    so the main server keeps its CPU for recording, detection and the Editor."""
     from . import offload
-    if not offload.REMOTION_OFF:                       # GPU on this server renders these fastest
-        return _motion_batch_here(items, work, concurrency)
-    return offload.run("motion", (items, work, concurrency), {}, [], [o for _, _, o in items],
+    return offload.run("motion", (items, work, concurrency), {}, offload.files_in(items), [o for _, _, o in items],
                        lambda: _motion_batch_here(items, work, concurrency))
+
+
+def part_any(*args):
+    """part() on the worker server when one is alive (main keeps its CPU for live work), else here."""
+    from . import offload
+    return offload.run("part", args, {}, offload.files_in(args), [args[3]], lambda: part(*args))
 
 
 def _motion_batch_here(items, work: Path, concurrency=4):

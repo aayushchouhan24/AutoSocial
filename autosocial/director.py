@@ -1512,7 +1512,7 @@ class Director:
                 hfx["overlay"] = (mo["mg_title.mov"], max(0.0, (tb - ta) - 3.6))
             hp = work / "p000.mp4"
             hook_card = None if vo.get("hook") else (plan.get("hook") or "")[:70] or None
-            hd = await asyncio.to_thread(longform.part, mont, ta, tb, hp, *(vo.get("hook") or (None, 0)),
+            hd = await asyncio.to_thread(longform.part_any, mont, ta, tb, hp, *(vo.get("hook") or (None, 0)),
                                          0.15, hook_card, credit(tseg), False, 0.22, hfx)
             parts.append(hp)
             done.append({"name": "Cold open", "path": str(hp), "dur": round(hd, 1)})
@@ -1549,7 +1549,7 @@ class Director:
                 if f"mg_{k}.mov" in mo:
                     fx["overlay"] = (mo[f"mg_{k}.mov"], 0.1)
                 p = work / f"p{k + 1:03d}.mp4"
-                d = await asyncio.to_thread(longform.part, Path(s["path"]), a, b, p, narr, nl, 0.3,
+                d = await asyncio.to_thread(longform.part_any, Path(s["path"]), a, b, p, narr, nl, 0.3,
                                             it.get("card") or it["chapter"], credit(s), True, duck, fx)
                 parts.append(p)
                 done.append({"name": it["chapter"], "path": str(p), "dur": round(d, 1), "item": k})
