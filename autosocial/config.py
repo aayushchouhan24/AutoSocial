@@ -155,8 +155,8 @@ DEFAULT_SETTINGS = {
     # --- posting
     "auto_approve": True,            # autopilot: no manual approval needed
     "auto_approve_min_confidence": 0.85,
-    # what things cost (USD), for the Costs page. Claude per 1M tokens (Opus 5.5 list price; set your Bedrock rate)
-    "price_claude_in": 4.0, "price_claude_out": 20.0, "price_claude_cache_read": 0.2, "price_claude_cache_write": 5.0,
+    # what things cost (USD), for the Costs page. Claude per 1M tokens: Opus 4.5 (the CLAUDE_MODEL in use)
+    "price_claude_in": 5.0, "price_claude_out": 25.0, "price_claude_cache_read": 0.5, "price_claude_cache_write": 6.25,
     "price_polly_neural": 16.0, "price_polly_generative": 30.0,         # per 1M characters
     "price_server_hour": 0.8048,        # EC2 g6.xlarge on-demand, us-east-1
     "price_disk_month": 24.0,           # 300 GB gp3 at $0.08/GB-month (3000 IOPS / 125 MB/s included)
