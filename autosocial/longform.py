@@ -365,7 +365,7 @@ def part(src: Path, a: float, b: float, out: Path, narr: Path | None = None, nar
     dk = (f"if(lt(t,{n0 - 0.3:.3f}),1,if(lt(t,{n0:.3f}),1-(1-{duck})*(t-{n0 - 0.3:.3f})/0.3,"
           f"if(lt(t,{n1:.3f}),{duck},if(lt(t,{n1 + 0.5:.3f}),{duck}+(1-{duck})*(t-{n1:.3f})/0.5,1))))")
     au = [f"{sa}aresample=48000," + (f"aselect='{sel}',asetpts=N/SR/TB," if sel else "")
-          + "aformat=channel_layouts=stereo,loudnorm=I=-17:TP=-2:LRA=11,"
+          + "aformat=channel_layouts=stereo,loudnorm=I=-17:TP=-2:LRA=11," + ("volume=0," if fx.get("mute") else "")
           + (f"volume='{dk}':eval=frame," if narr else "") + f"apad=whole_dur={total:.3f}[sa]"]
     mix = ["[sa]"]
     if narr:

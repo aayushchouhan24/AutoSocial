@@ -4,7 +4,7 @@ import json
 import time
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from . import auth, db, events, publisher
 from .config import DATA, DEFAULT_SETTINGS
 from .director import Director, panel as director_panel
+from .editor import Editor, kind_of, pdir, safe_name
 from .manager import Manager
 from .pipeline import media_url, public
 
@@ -19,6 +20,7 @@ STATIC = Path(__file__).parent / "static"
 manager = Manager()
 scheduler = publisher.Scheduler()
 director = Director(manager)
+editor = Editor(manager, director)
 app = FastAPI(title="AutoSocial")
 app.mount("/media", StaticFiles(directory=DATA), name="media")
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
@@ -446,6 +448,129 @@ async def rescore():
     """Re-check waiting and below-bar clips with the current score settings (no AI cost)."""
     checked, up, down = await asyncio.to_thread(publisher.rescore_rejected)
     return {"checked": checked, "approved": up, "lowered": down}
+
+
+# ---------------------------------------------------------------- Editor (your footage -> AI edit)
+def _eview(p):
+    p = dict(p)
+    for k in ("render_path", "preview_path", "thumb_path"):
+        p[k.replace("_path", "_url")] = media_url(p[k]) if p.get(k) and Path(p[k]).exists() else None
+    p["history"] = [{**h, "url": media_url(h["render_path"]) if Path(h["render_path"]).exists() else None,
+                     "preview_url": media_url(h["preview_path"]) if h.get("preview_path") and Path(h["preview_path"]).exists() else None}
+                    for h in (p.get("history") or [])]
+    for f in p.get("files") or []:
+        fp = pdir(p["id"]) / "files" / f["name"]
+        f["url"] = media_url(fp) if fp.exists() else None
+    p["notes"] = {k: {kk: vv for kk, vv in v.items() if kk != "words"} for k, v in (p.get("notes") or {}).items()}
+    return p
+
+
+@app.get("/api/editor")
+def editor_list():
+    return [_eview(p) for p in db.find("eprojects", {}, sort=[("id", -1)], limit=50,
+                                       fields=["name", "status", "stage", "progress", "thumb_path", "updated_at", "aspect"])]
+
+
+class EProjectIn(BaseModel):
+    name: str | None = None
+    links: list[str] | None = None
+    guide: str | None = None
+    prompt: str | None = None
+    aspect: str | None = None
+    length: int | None = None
+
+
+@app.post("/api/editor")
+def editor_create(p: EProjectIn):
+    from .editor import FIELDS as EF
+    pid = db.insert("eprojects", dict(EF, name=(p.name or "New edit")[:80], created_at=time.time(), updated_at=time.time()))
+    pdir(pid)
+    return {"id": pid}
+
+
+@app.get("/api/editor/{pid}")
+def editor_get(pid: int):
+    p = db.find_one("eprojects", {"id": pid})
+    if not p:
+        raise HTTPException(404)
+    return _eview(p)
+
+
+@app.patch("/api/editor/{pid}")
+def editor_patch(pid: int, p: EProjectIn):
+    vals = {k: v for k, v in p.model_dump().items() if v is not None}
+    if "aspect" in vals and vals["aspect"] not in ("16:9", "9:16", "1:1"):
+        raise HTTPException(400, "aspect must be 16:9, 9:16 or 1:1")
+    if "links" in vals:
+        vals["links"] = [u.strip() for u in vals["links"] if u.strip().startswith("http")][:6]
+        vals["style"] = None                      # re-study references when they change
+    db.update("eprojects", {"id": pid}, updated_at=time.time(), **vals)
+    return {"ok": True}
+
+
+@app.put("/api/editor/{pid}/files")
+async def editor_upload(pid: int, request: Request, name: str, kind: str | None = None):
+    """Raw-body upload (streamed to disk, any size): fetch(url, {method: "PUT", body: file})."""
+    p = db.find_one("eprojects", {"id": pid})
+    if not p:
+        raise HTTPException(404)
+    fn = safe_name(name)
+    dest = pdir(pid) / "files" / fn
+    with open(dest, "wb") as f:
+        async for chunk in request.stream():
+            f.write(chunk)
+    k = kind if kind in ("footage", "reference", "image", "music", "font", "other") else kind_of(fn)
+    files = [x for x in (p.get("files") or []) if x["name"] != fn] + [{"name": fn, "kind": k, "size": dest.stat().st_size}]
+    notes = {kk: vv for kk, vv in (p.get("notes") or {}).items() if kk != fn}
+    db.update("eprojects", {"id": pid}, files=files, notes=notes, updated_at=time.time(),
+              **({"style": None} if k == "reference" else {}))
+    return {"ok": True, "name": fn, "kind": k}
+
+
+@app.patch("/api/editor/{pid}/files/{name}")
+def editor_file_kind(pid: int, name: str, kind: str):
+    p = db.find_one("eprojects", {"id": pid})
+    files = [{**x, "kind": kind} if x["name"] == name else x for x in (p.get("files") or [])]
+    db.update("eprojects", {"id": pid}, files=files, style=None, updated_at=time.time())
+    return {"ok": True}
+
+
+@app.delete("/api/editor/{pid}/files/{name}")
+def editor_file_delete(pid: int, name: str):
+    p = db.find_one("eprojects", {"id": pid})
+    (pdir(pid) / "files" / safe_name(name)).unlink(missing_ok=True)
+    db.update("eprojects", {"id": pid}, files=[x for x in (p.get("files") or []) if x["name"] != name],
+              notes={k: v for k, v in (p.get("notes") or {}).items() if k != name}, updated_at=time.time())
+    return {"ok": True}
+
+
+class FeedbackIn(BaseModel):
+    feedback: str | None = None
+
+
+@app.post("/api/editor/{pid}/run")
+def editor_run(pid: int, f: FeedbackIn):
+    p = db.find_one("eprojects", {"id": pid})
+    if not p:
+        raise HTTPException(404)
+    if not any(x["kind"] in ("footage", "image") for x in p.get("files") or []):
+        raise HTTPException(400, "add some footage first")
+    if not (p.get("prompt") or "").strip():
+        raise HTTPException(400, "tell the AI what to make first")
+    if p["status"] in ("queued", "ingesting", "planning", "rendering"):
+        raise HTTPException(400, "already working on it")
+    db.update("eprojects", {"id": pid}, status="queued", error=None, stage="Queued", progress=0,
+              feedback=(f.feedback or "").strip() or None, updated_at=time.time())
+    editor.poke()
+    return {"ok": True}
+
+
+@app.delete("/api/editor/{pid}")
+def editor_delete(pid: int):
+    import shutil
+    shutil.rmtree(pdir(pid), ignore_errors=True)
+    db.delete("eprojects", {"id": pid})
+    return {"ok": True}
 
 
 @app.get("/api/logs")

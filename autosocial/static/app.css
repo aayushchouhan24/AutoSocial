@@ -307,3 +307,9 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 @media (max-width: 760px) { .qrow { grid-template-columns: 36px minmax(0, 1fr); } }
 
 .dlearn { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
+
+/* editor */
+.editor-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; align-items: start; }
+.edrop { display: grid; gap: 4px; place-items: center; text-align: center; padding: 28px 16px; border: 2px dashed var(--border); border-radius: 10px; cursor: pointer; }
+.edrop.on { border-color: var(--info); background: color-mix(in srgb, var(--info) 8%, transparent); }
+@media (max-width: 1000px) { .editor-grid { grid-template-columns: minmax(0, 1fr); } }

@@ -438,6 +438,8 @@ QA = """You are the final quality check of a GTA 6 YouTube channel before a long
 frames sampled through the FINISHED video (timestamp under each) and audio measurements. Check:
 - nudity or sexual content (YouTube age-restriction): blocker, remove that moment
 - unblurred Twitch/YouTube chat, alerts, donation or goal widgets, social handles: blocker, remove that moment
+  (NOT a problem: our own small credit label bottom-right like "twitch.tv/name" or "YouTube: name", our
+  lower-thirds and title cards, the streamer's facecam, game HUD and game subtitles)
 - black, frozen, corrupted, letterboxed or very low quality frames; menus, loading screens, desktop: blocker
 - text that is cut off, overlaps other text, covers faces or the action, or is too big: minor (blocker if bad)
 - a moment that doesn't look like GTA 6 gameplay, or that is visually identical to another moment: blocker
@@ -1299,7 +1301,7 @@ class Director:
                 _upd("dsegments", sid, **upd)
                 s.update(upd)
 
-    async def _qa(self, final, dur, bounds, work):
+    async def _qa(self, final, dur, bounds, work, context=""):
         """Frames every ~15 s through the finished video + audio levels -> AI reviewer."""
         step = max(10.0, dur / 36)
         imgs, labels = [], []
@@ -1326,7 +1328,8 @@ class Director:
         content = []
         for f, lab in zip(imgs, labels):
             content += [_img(f), {"type": "text", "text": lab}]
-        content.append({"type": "text", "text": f"Video length {longform.ts(dur)}. AUDIO MEASUREMENTS:\n{audio or '(none)'}"})
+        content.append({"type": "text", "text": (f"CONTEXT: {context}\n" if context else "")
+                        + f"Video length {longform.ts(dur)}. AUDIO MEASUREMENTS:\n{audio or '(none)'}"})
         try:
             r = await asyncio.to_thread(ask, QA, content, QAReport, self.cfg())
             return r.parsed_output.model_dump()

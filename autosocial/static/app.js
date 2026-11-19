@@ -49,6 +49,7 @@ const TITLES = {
   review: ["View", "Every finished clip waiting to post. Post any of them to the account you pick."],
   moments: ["Clips", "Every detected moment and where it is in the pipeline"],
   schedule: ["Schedule", "Upcoming and past posts across your accounts"],
+  editor: ["Editor", "Drop your footage, references and assets, say what you want, and the AI edits it"],
   director: ["Director", "One long GTA 6 video per YouTube channel per day, planned, voiced and edited from the best stream and gameplay moments"],
   accounts: ["Accounts", "Where approved clips get posted"],
   channels: ["Channels", "Twitch channels to watch"],
@@ -63,7 +64,7 @@ function go(page) {
   $("#title").textContent = TITLES[page][0]; $("#subtitle").textContent = TITLES[page][1];
   $("#sidebar").classList.remove("open");
   try { history.replaceState(null, "", "#" + page); } catch { }
-  ({ review: loadReview, moments: loadMoments, schedule: loadSchedule, director: loadDirector, accounts: loadAccounts,
+  ({ review: loadReview, moments: loadMoments, schedule: loadSchedule, director: loadDirector, editor: loadEditor, accounts: loadAccounts,
      channels: loadChannels, settings: loadSettings, logs: loadLogs, users: loadUsers, live: renderLive }[page] || (() => { }))();
 }
 $$("#nav a").forEach(a => a.onclick = () => go(a.dataset.page));
@@ -518,6 +519,117 @@ async function loadDirector() {
   });
 }
 
+// ---------------------------------------------------------------- editor (your footage -> AI edit)
+let EPID = null, ETIMER = null;
+const EKINDS = ["footage", "reference", "image", "music", "font", "other"];
+const fmtSize = b => b > 1e9 ? (b / 1e9).toFixed(1) + " GB" : b > 1e6 ? (b / 1e6).toFixed(0) + " MB" : (b / 1e3).toFixed(0) + " KB";
+const EBUSY = ["queued", "ingesting", "planning", "rendering"];
+
+function uploadFile(pid, file, kind, onp) {
+  return new Promise((ok, bad) => {
+    const x = new XMLHttpRequest();
+    x.open("PUT", `/api/editor/${pid}/files?name=${encodeURIComponent(file.name)}${kind ? "&kind=" + kind : ""}`);
+    x.upload.onprogress = e => e.lengthComputable && onp(e.loaded / e.total);
+    x.onload = () => x.status < 300 ? ok() : bad(new Error(x.responseText));
+    x.onerror = () => bad(new Error("upload failed"));
+    x.send(file);
+  });
+}
+
+async function loadEditor() {
+  if (!EPID) {
+    const list = await api("/api/editor");
+    $("#editor").innerHTML = `
+      <div class="toolbar"><button class="btn" id="e-new">New edit</button>
+        <span class="muted sm">Drop footage, reference videos or links, guidelines and assets, then say what to make: a 60 s hype edit, a 10 minute story, a vertical short, anything.</span></div>
+      ${list.length ? `<div class="dvid-grid">${list.map(p => `<div class="card dvid" data-open="${p.id}" style="cursor:pointer">
+          ${p.thumb_url ? `<img src="${p.thumb_url}" alt="">` : `<div class="dvid-ph">${esc(p.status)}</div>`}
+          <div class="vbody"><div class="vtitle">${esc(p.name)}</div><div class="muted xs">${esc(p.aspect)} · ${esc(p.stage || p.status)} · ${ago(p.updated_at)}</div></div></div>`).join("")}</div>`
+        : `<div class="empty"><b>No edits yet</b>Start one with New edit.</div>`}`;
+    $("#e-new").onclick = async () => { const r = await api("/api/editor", { method: "POST", body: { name: "New edit" } }); EPID = r.id; loadEditor(); };
+    $$("[data-open]").forEach(c => c.onclick = () => { EPID = +c.dataset.open; loadEditor(); });
+    return;
+  }
+  const p = await api(`/api/editor/${EPID}`);
+  const busy = EBUSY.includes(p.status);
+  const plan = p.plan || {};
+  const files = (p.files || []).map(f => `<div class="post" style="grid-template-columns:minmax(0,1fr) auto auto auto">
+      <div style="min-width:0"><div class="t">${esc(f.name)}</div><div class="muted xs">${fmtSize(f.size || 0)}${p.notes && p.notes[f.name] ? " · " + esc((p.notes[f.name].summary || "").slice(0, 110)) : ""}</div></div>
+      <select class="input sm" data-ekind="${esc(f.name)}" style="height:28px">${EKINDS.map(k => `<option ${k === f.kind ? "selected" : ""}>${k}</option>`).join("")}</select>
+      ${f.url && f.kind !== "font" ? `<a class="btn sm ghost" href="${f.url}" target="_blank">Open</a>` : "<span></span>"}
+      <button class="btn sm ghost" data-edel="${esc(f.name)}">Remove</button></div>`).join("");
+  const shots = (plan.shots || []).map((s, i) => `<li><b>${esc(s.file)}</b> <span class="muted xs">${s.in_t}s-${s.out_t}s${s.keep_audio ? "" : " · muted"}</span>${s.card ? ` · “${esc(s.card)}”` : ""}${(s.sfx || []).length ? ` · <span class="xs muted">${s.sfx.map(h => h.kind).join(", ")}</span>` : ""}</li>`).join("");
+  $("#editor").innerHTML = `
+    <div class="toolbar"><button class="btn sm ghost" id="e-back">← All edits</button>
+      <input class="input" id="e-name" value="${esc(p.name)}" style="max-width:320px">
+      <button class="btn sm ghost" id="e-delete">Delete project</button></div>
+    <div class="editor-grid">
+      <div>
+        <div class="card"><h2 style="margin:0 0 8px">1. Footage, references and assets</h2>
+          <label class="edrop" id="e-drop"><input type="file" id="e-files" multiple hidden>
+            <b>Drop files here</b><span class="muted sm">or click to choose. Videos, images, music, fonts. Mark reference videos as "reference".</span></label>
+          <div id="e-up"></div>
+          <div class="card flush" style="margin-top:10px">${files || `<div class="post"><div class="muted sm">No files yet.</div></div>`}</div>
+        </div>
+        <div class="card"><h2 style="margin:0 0 8px">2. References and guidelines</h2>
+          <label class="label">Reference links (YouTube, Twitch, any video URL), one per line</label>
+          <textarea class="input" id="e-links" rows="3" style="height:auto">${esc((p.links || []).join("\n"))}</textarea>
+          <label class="label" style="margin-top:10px">Editing guidelines (style, fonts, colours, do's and don'ts)</label>
+          <textarea class="input" id="e-guide" rows="5" style="height:auto">${esc(p.guide || "")}</textarea>
+        </div>
+      </div>
+      <div>
+        <div class="card"><h2 style="margin:0 0 8px">3. What should the AI make?</h2>
+          <textarea class="input" id="e-prompt" rows="5" style="height:auto" placeholder="e.g. A 45 second hype edit of the best kills, synced to the music, big text on every kill. Or: a 10 minute story video of this stream with chapters.">${esc(p.prompt || "")}</textarea>
+          <div class="row" style="margin-top:10px">
+            <label class="sm">Format <select class="input sm" id="e-aspect">${["16:9", "9:16", "1:1"].map(a => `<option ${a === p.aspect ? "selected" : ""}>${a}</option>`).join("")}</select></label>
+            <label class="sm">Length (s) <input class="input sm" id="e-length" type="number" value="${p.length || 60}" style="width:90px"></label>
+            <button class="btn" id="e-run" ${busy ? "disabled" : ""}>${p.history && p.history.length ? "Edit again from scratch" : "Make the edit"}</button>
+          </div>
+          ${busy ? `<div class="dprog" style="margin-top:12px"><i style="width:${p.progress || 0}%"></i></div><div class="muted xs">${esc(p.stage || "Queued")} · ${p.progress || 0}%</div>` : ""}
+          ${p.error ? `<div class="sm" style="color:var(--destructive);margin-top:8px">${esc(p.error.slice(0, 300))}</div>` : ""}
+        </div>
+        ${p.preview_url || p.render_url ? `<div class="card">
+          <video src="${p.preview_url || p.render_url}" controls preload="metadata" style="width:100%;background:#000;border-radius:8px;max-height:70vh"></video>
+          <div class="row" style="margin-top:8px">${p.render_url ? `<a class="btn sm" href="${p.render_url}" download>Download full quality</a>` : ""}
+            ${p.qa ? `<span class="badge ${p.qa.score >= 75 ? "ok" : p.qa.score >= 60 ? "info" : "warn"}" title="${esc(p.qa.summary || "")}">QA ${p.qa.score}</span>` : ""}</div>
+          ${plan.notes_for_user ? `<p class="muted sm">${esc(plan.notes_for_user)}</p>` : ""}
+          <details><summary class="xs">Shot list (${(plan.shots || []).length})</summary><ol class="dplan">${shots}</ol></details>
+          <label class="label" style="margin-top:10px">Not right? Tell the AI what to change</label>
+          <textarea class="input" id="e-feedback" rows="3" style="height:auto" placeholder="e.g. faster cuts, drop the second clip, bigger text, end on the explosion"></textarea>
+          <button class="btn" id="e-revise" style="margin-top:8px" ${busy ? "disabled" : ""}>Revise</button>
+          ${(p.history || []).length > 1 ? `<div class="muted xs" style="margin-top:10px">Versions: ${p.history.map((h, i) => h.url ? `<a href="${h.url}" target="_blank">v${i + 1}</a>` : `v${i + 1}`).join(" · ")}</div>` : ""}
+        </div>` : ""}
+      </div>
+    </div>`;
+  const save = async () => api(`/api/editor/${EPID}`, { method: "PATCH", body: {
+    name: $("#e-name").value, prompt: $("#e-prompt").value, guide: $("#e-guide").value,
+    links: $("#e-links").value.split("\n"), aspect: $("#e-aspect").value, length: +$("#e-length").value } });
+  ["#e-name", "#e-prompt", "#e-guide", "#e-links", "#e-aspect", "#e-length"].forEach(s => $(s).onchange = save);
+  $("#e-back").onclick = () => { EPID = null; loadEditor(); };
+  $("#e-delete").onclick = async () => { if (!confirm("Delete this project and all its files?")) return; await api(`/api/editor/${EPID}`, { method: "DELETE" }); EPID = null; loadEditor(); };
+  const up = async list => {
+    for (const f of list) {
+      const row = document.createElement("div"); row.className = "muted xs"; row.textContent = `Uploading ${f.name}...`; $("#e-up").appendChild(row);
+      try { await uploadFile(EPID, f, null, x => row.textContent = `Uploading ${f.name}: ${Math.round(x * 100)}%`); row.textContent = `Uploaded ${f.name}`; }
+      catch (e) { row.textContent = `Failed: ${f.name}`; }
+    }
+    loadEditor();
+  };
+  $("#e-files").onchange = e => up([...e.target.files]);
+  const drop = $("#e-drop");
+  drop.ondragover = e => { e.preventDefault(); drop.classList.add("on"); };
+  drop.ondragleave = () => drop.classList.remove("on");
+  drop.ondrop = e => { e.preventDefault(); drop.classList.remove("on"); up([...e.dataTransfer.files]); };
+  $$("[data-ekind]").forEach(s => s.onchange = () => api(`/api/editor/${EPID}/files/${encodeURIComponent(s.dataset.ekind)}?kind=${s.value}`, { method: "PATCH" }));
+  $$("[data-edel]").forEach(b => b.onclick = async () => { await api(`/api/editor/${EPID}/files/${encodeURIComponent(b.dataset.edel)}`, { method: "DELETE" }); loadEditor(); });
+  $("#e-run").onclick = async () => { await save(); await api(`/api/editor/${EPID}/run`, { method: "POST", body: {} }); toast("Editing. You can leave this page."); loadEditor(); };
+  $("#e-revise") && ($("#e-revise").onclick = async () => {
+    const fb = $("#e-feedback").value.trim(); if (!fb) return toast("Say what to change first.", true);
+    await save(); await api(`/api/editor/${EPID}/run`, { method: "POST", body: { feedback: fb } }); toast("Revising."); loadEditor();
+  });
+}
+
 // ---------------------------------------------------------------- accounts
 async function loadAccounts() {
   const { accounts, youtube_client } = await api("/api/accounts");
@@ -761,6 +873,7 @@ function connect() {
       if (PAGE === "moments") softReload(loadMoments);
       clearTimeout(window._st); window._st = setTimeout(refreshState, 800);
     } else if (type === "posts") { if (PAGE === "schedule") softReload(loadSchedule); }
+    else if (type === "editor") { if (PAGE === "editor") { clearTimeout(ETIMER); ETIMER = setTimeout(() => softReload(loadEditor), 1000); } }
     else if (type === "director") { if (PAGE === "director") { clearTimeout(DTIMER); DTIMER = setTimeout(() => softReload(loadDirector), 1500); } }
     else if (type === "log") { if (PAGE === "logs") $("#logs").insertAdjacentHTML("afterbegin", logLine({ ...data, ts: Date.now() / 1000 })); }
   };

@@ -1,0 +1,416 @@
+"""Editor: your own footage + references + guidelines + assets -> an AI-planned, fully rendered edit.
+
+A project holds uploaded files (footage, reference videos, images, music, fonts), reference links, written
+guidelines and a prompt ("60 s hype edit", "10 min story", "vertical short"...). The worker:
+  1. ingest  - footage: transcript + frames + loudness -> AI notes (what happens, best moments with times);
+               images become short animated shots; reference videos/links -> AI style notes.
+  2. plan    - an AI editor turns prompt + guidelines + style notes + footage notes into a shot list with cards,
+               facecam-free zooms, pop-ups, sound effects, music and transitions.
+  3. render  - the Director's engine: graded shots, motion graphics (Remotion), transitions, SFX, music, end
+               card, then 16:9 / 9:16 / 1:1 and a quick AI quality check.
+  4. revise  - your feedback ("faster", "drop the second clip") re-plans from the previous cut and re-renders.
+"""
+import asyncio
+import json
+import re
+import shutil
+import subprocess
+import time
+from pathlib import Path
+from typing import List, Literal
+
+from pydantic import BaseModel
+
+from . import db, longform
+from .config import DATA, FFMPEG, PYTHON, yt_cookie_args
+from .events import log, publish
+from .judge import _img, ask
+from .media import frame, probe, run
+
+EDIT_DIR = DATA / "editor"
+EDIT_DIR.mkdir(parents=True, exist_ok=True)
+
+VIDEO = {".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi"}
+IMAGE = {".png", ".jpg", ".jpeg", ".webp"}
+AUDIO = {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac"}
+FONT = {".ttf", ".otf"}
+
+FIELDS = dict(name=None, files=[], links=[], guide="", prompt="", aspect="16:9", length=60, status="draft", stage=None,
+              progress=0, error=None, notes={}, style=None, plan=None, render_path=None, preview_path=None,
+              thumb_path=None, qa=None, history=[], feedback=None, created_at=None, updated_at=None)
+db.FIELDS["eprojects"] = FIELDS
+
+
+def pdir(pid):
+    d = EDIT_DIR / str(pid)
+    (d / "files").mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def kind_of(name):
+    ext = Path(name).suffix.lower()
+    return "footage" if ext in VIDEO else "image" if ext in IMAGE else "music" if ext in AUDIO else \
+        "font" if ext in FONT else "other"
+
+
+def _upd(pid, **kw):
+    db.update("eprojects", {"id": pid}, updated_at=time.time(), **kw)
+    publish("editor", {"id": pid})
+
+
+def _stage(pid, stage, progress):
+    _upd(pid, stage=stage, progress=int(progress))
+
+
+# ---------------------------------------------------------------- AI models
+class Moment(BaseModel):
+    start: float
+    end: float
+    what: str
+    score: int
+
+
+class FootageNotes(BaseModel):
+    summary: str
+    has_facecam: bool
+    moments: List[Moment]
+
+
+NOTES = """You are an assistant editor logging footage for an edit. From the frames (timestamps given), the
+transcript and the loudest seconds, write: summary (what this file is, 1-3 sentences), has_facecam, and the
+usable moments [start, end] in seconds with what happens and a 0-100 score for how strong it is. Cover the whole
+file; prefer complete beats (setup + payoff)."""
+
+
+class StyleNotes(BaseModel):
+    pacing: str
+    cuts_and_transitions: str
+    text_and_graphics: str
+    sound_and_music: str
+    structure: str
+    must_copy: List[str]
+
+
+STYLE = """You study reference edits so another editor can copy their style. From frames sampled through each
+reference (timestamps given), its transcript and its cut rate, describe concretely: pacing (shot lengths,
+energy), cuts and transitions, on-screen text and graphics (size, placement, style), sound design and music,
+structure (how it opens, builds, ends), and a short must_copy list of the signature moves."""
+
+
+class EPopup(BaseModel):
+    t: float
+    text: str
+
+
+class EHit(BaseModel):
+    t: float
+    kind: Literal["boom", "impact", "ding", "whoosh", "riser", "scratch", "bass", "buzzer"]
+
+
+class EShot(BaseModel):
+    file: str
+    in_t: float
+    out_t: float
+    card: str
+    zoom_at: List[float]
+    popups: List[EPopup]
+    sfx: List[EHit]
+    keep_audio: bool
+
+
+class EPlan(BaseModel):
+    title: str
+    summary: str
+    music: str
+    music_mood: Literal["hype", "chill", "none"]
+    intro_title: bool
+    end_card: bool
+    end_line: str
+    shots: List[EShot]
+    notes_for_user: str
+
+
+PLANNER = """You are a top video editor. Make the edit the user asked for, from THEIR footage only, following their
+guidelines and the style of their references (style notes). Output a shot list in viewing order:
+- file: exact file name from the footage list (images can be used as short shots too).
+- in_t/out_t: seconds inside that file (images: 0 to the seconds you want on screen, 2-5 s). Respect the
+  requested total length (sum of shots, roughly; transitions overlap 0.35 s each).
+- card: on-screen text for that shot (lower-third style, max 8 words) or "" for none. Use text like the
+  references do; don't caption everything.
+- zoom_at: seconds (inside the shot's file) for quick punch-in zooms on key beats, usually 0-1 per shot.
+- popups: big meme/emphasis text at a second (inside the file), only if the style calls for it.
+- sfx: sound hits at seconds inside the file: boom/impact (payoff), whoosh (fast move), riser (before a reveal),
+  scratch (awkward), bass (punchline), buzzer (fail), ding (clever). Less is more.
+- keep_audio: keep the shot's own sound (speech, game audio) or mute it under music.
+- music: an uploaded music file name, "auto" for a royalty-free track picked by mood, or "" for none.
+- intro_title: animated title at the start; end_card: animated end card with end_line.
+- notes_for_user: 1-3 sentences on the choices you made (and anything you couldn't do).
+Make it feel hand-edited: strong opening in the first 3 seconds, rhythm that matches the references, no filler."""
+
+
+# ---------------------------------------------------------------- the worker
+class Editor:
+    def __init__(self, mgr, director):
+        self.mgr, self.director = mgr, director
+        self._wake = asyncio.Event()
+
+    def poke(self):
+        self._wake.set()
+
+    async def run(self):
+        db.update("eprojects", {"status": {"$in": ["ingesting", "planning", "rendering"]}}, status="queued")
+        while True:
+            p = db.find_one("eprojects", {"status": "queued"}, sort=[("updated_at", 1)])
+            if p:
+                try:
+                    await self.process(p["id"])
+                except Exception as e:
+                    _upd(p["id"], status="failed", error=str(e)[-600:])
+                    log(f"editor: project #{p['id']} failed: {e}", "error")
+                continue
+            self._wake.clear()
+            try:
+                await asyncio.wait_for(self._wake.wait(), 20)
+            except asyncio.TimeoutError:
+                pass
+
+    async def _transcribe(self, path):
+        from .transcribe import transcribe
+        async with self.mgr.pipeline.gpu:
+            return await asyncio.to_thread(transcribe, path, db.settings(), None)
+
+    # ---- 1) ingest
+    async def ingest(self, pid):
+        p = db.find_one("eprojects", {"id": pid})
+        d = pdir(pid)
+        notes = dict(p.get("notes") or {})
+        foot = [f for f in p["files"] if f["kind"] == "footage" and f["name"] not in notes]
+        for i, f in enumerate(foot):
+            _stage(pid, f"Watching your footage {i + 1}/{len(foot)}: {f['name']}", 5 + 25 * i / max(1, len(foot)))
+            path = d / "files" / f["name"]
+            info = await asyncio.to_thread(probe, path)
+            dur = info["duration"]
+            tx = await self._transcribe(path) if info["audio"] else {"segments": []}
+            n = 6 if dur < 120 else 12
+            frames = []
+            for k in range(n):
+                t = dur * (k + 0.5) / n
+                frames.append((t, await asyncio.to_thread(frame, path, t, d / f"_n{k}.jpg", 640)))
+            loud = await asyncio.to_thread(self.director._loudness, path) if info["audio"] else []
+            top = sorted(loud, key=lambda x: -x[1])[:15]
+            content = []
+            for t, fp in frames:
+                content += [_img(fp), {"type": "text", "text": f"t={t:.1f}s"}]
+            content.append({"type": "text", "text": f"File {f['name']}, {dur:.1f}s.\nLOUDEST (start s, dB): "
+                            + ", ".join(f"{t} {v:.0f}" for t, v in sorted(top)) + "\nTRANSCRIPT:\n"
+                            + "\n".join(f"[{s['s']:.1f}-{s['e']:.1f}] {s['text']}" for s in tx["segments"])[:30000]})
+            r = await asyncio.to_thread(ask, NOTES, content, FootageNotes, db.settings())
+            notes[f["name"]] = {**r.parsed_output.model_dump(), "duration": dur, "words": [
+                {"w": w["w"], "s": w["s"], "e": w["e"]} for w in (tx.get("words") or [])][:4000]}
+            for _, fp in frames:
+                Path(fp).unlink(missing_ok=True)
+            _upd(pid, notes=notes)
+        for f in p["files"]:
+            if f["kind"] == "image" and f["name"] not in notes:
+                notes[f["name"]] = {"summary": "image", "duration": 4.0, "moments": []}
+        # references: uploaded reference videos + links -> style notes
+        refs = [d / "files" / f["name"] for f in p["files"] if f["kind"] == "reference"]
+        if (refs or p.get("links")) and not p.get("style"):
+            _stage(pid, "Studying your references", 32)
+            style = await self._study(pid, refs, p.get("links") or [])
+            _upd(pid, style=style)
+        _upd(pid, notes=notes)
+
+    async def _study(self, pid, files, links):
+        d = pdir(pid) / "refs"
+        d.mkdir(exist_ok=True)
+        for i, u in enumerate(links[:4]):
+            try:
+                args = [PYTHON, "-m", "yt_dlp", "--no-warnings", *(yt_cookie_args("editor") if "youtu" in u else []),
+                        "-f", "b[height<=480]/bv*[height<=480]+ba/b", "--download-sections", "*0-240",
+                        "--merge-output-format", "mp4", "-o", str(d / f"link{i}.%(ext)s"), u]
+                await asyncio.to_thread(subprocess.run, args, capture_output=True, timeout=900)
+                files += [x for x in d.glob(f"link{i}.*") if x.suffix in VIDEO]
+            except Exception as e:
+                log(f"editor: reference {u} failed: {e}", "warn")
+        content = []
+        for fpath in files[:4]:
+            info = await asyncio.to_thread(probe, fpath)
+            dur = min(info["duration"], 240)
+            cuts = await asyncio.to_thread(_cut_rate, fpath, dur)
+            for k in range(8):
+                t = dur * (k + 0.5) / 8
+                fp = await asyncio.to_thread(frame, fpath, t, d / f"_s{k}.jpg", 640)
+                content += [_img(fp), {"type": "text", "text": f"{fpath.name} t={t:.0f}s"}]
+            tx = await self._transcribe(fpath) if info["audio"] else {"segments": []}
+            content.append({"type": "text", "text": f"{fpath.name}: {cuts:.1f} cuts/min. TRANSCRIPT (first minutes):\n"
+                            + "\n".join(f"[{s['s']:.0f}] {s['text']}" for s in tx["segments"])[:6000]})
+        if not content:
+            return None
+        r = await asyncio.to_thread(ask, STYLE, content, StyleNotes, db.settings())
+        return r.parsed_output.model_dump()
+
+    # ---- 2) plan
+    async def plan(self, pid):
+        p = db.find_one("eprojects", {"id": pid})
+        _stage(pid, "Planning the edit", 38)
+        foot = []
+        for f in p["files"]:
+            n = (p.get("notes") or {}).get(f["name"])
+            if f["kind"] in ("footage", "image") and n:
+                foot.append(f"- {f['name']} ({f['kind']}, {n['duration']:.1f}s): {n['summary']}\n" + "\n".join(
+                    f"    [{m['start']:.1f}-{m['end']:.1f}] {m['score']} {m['what']}" for m in n.get("moments", [])))
+        music = [f["name"] for f in p["files"] if f["kind"] == "music"]
+        text = (f"WHAT THE USER WANTS:\n{p['prompt']}\n\nFormat: {p['aspect']}, about {p['length']} seconds.\n\n"
+                f"GUIDELINES:\n{p.get('guide') or '(none)'}\n\nSTYLE NOTES FROM THE REFERENCES:\n"
+                f"{json.dumps(p.get('style'), ensure_ascii=False) if p.get('style') else '(no references)'}\n\n"
+                f"UPLOADED MUSIC: {', '.join(music) or 'none'}\n\nFOOTAGE:\n" + "\n".join(foot))
+        if p.get("feedback") and p.get("plan"):
+            text += (f"\n\nPREVIOUS CUT (shot list):\n{json.dumps(p['plan']['shots'], ensure_ascii=False)}"
+                     f"\n\nTHE USER'S FEEDBACK ON IT (do exactly this):\n{p['feedback']}")
+        r = await asyncio.to_thread(ask, PLANNER, [{"type": "text", "text": text}], EPlan, db.settings())
+        plan = r.parsed_output.model_dump()
+        names = {f["name"]: f for f in p["files"]}
+        shots = []
+        for s in plan["shots"]:
+            n = (p.get("notes") or {}).get(s["file"])
+            if s["file"] not in names or not n:
+                continue
+            a = max(0.0, min(s["in_t"], n["duration"] - 0.5))
+            b = min(n["duration"], max(s["out_t"], a + 0.8)) if names[s["file"]]["kind"] == "footage" else max(1.5, s["out_t"] - s["in_t"])
+            shots.append({**s, "in_t": round(a, 2), "out_t": round(b, 2)})
+        if not shots:
+            raise RuntimeError("the AI editor couldn't build a shot list from these files")
+        plan["shots"] = shots
+        _upd(pid, plan=plan)
+        return plan
+
+    # ---- 3) render
+    async def render(self, pid, plan):
+        p = db.find_one("eprojects", {"id": pid})
+        d = pdir(pid)
+        work = d / "work"
+        shutil.rmtree(work, ignore_errors=True)
+        work.mkdir()
+        names = {f["name"]: f for f in p["files"]}
+        cfg = db.settings()
+        # motion graphics in one batch
+        _stage(pid, "Motion graphics", 45)
+        jobs = []
+        if plan.get("intro_title"):
+            jobs.append(("TitleReveal", {"title": plan["title"], "seconds": 3.5}, work / "mg_title.mov"))
+        for k, s in enumerate(plan["shots"]):
+            if s.get("card"):
+                jobs.append(("LowerThird", {"who": p.get("name") or "", "text": s["card"], "seconds": 3.5}, work / f"mg_{k}.mov"))
+        if plan.get("end_card"):
+            jobs.append(("EndCard", {"line": plan.get("end_line") or plan["title"], "channelName": p.get("name") or "",
+                                     "seconds": 6}, work / "mg_end.mov"))
+        mo = {Path(o).name: Path(o) for o in await asyncio.to_thread(longform.motion_batch, jobs, work)}
+        # music
+        from . import music as music_mod
+        track = None
+        if plan.get("music") and plan["music"] in names and names[plan["music"]]["kind"] == "music":
+            track = {"path": str(d / "files" / plan["music"]), "id": "upload", "duration": probe(d / "files" / plan["music"])["duration"]}
+        elif plan.get("music") == "auto" and plan.get("music_mood") != "none":
+            track = music_mod.pick(plan.get("music_mood") or "hype")
+        mpos = 0.0
+        parts = []
+        for k, s in enumerate(plan["shots"]):
+            _stage(pid, f"Rendering shot {k + 1}/{len(plan['shots'])}", 48 + 40 * k / len(plan["shots"]))
+            src = d / "files" / s["file"]
+            a, b = s["in_t"], s["out_t"]
+            if names[s["file"]]["kind"] == "image":           # still image -> slow push-in clip
+                src = work / f"img{k}.mp4"
+                await asyncio.to_thread(_image_clip, d / "files" / s["file"], src, b - a)
+                a, b = 0.0, b - a
+            fx = {"nofade": True, "grade": True,
+                  "zooms": [(z - a, z - a + 1.2, 0.5, 0.5, 1.3) for z in s.get("zoom_at", []) if a <= z < b][:2],
+                  "popups": [(q["t"] - a, q["t"] - a + 1.8, q["text"]) for q in s.get("popups", []) if a <= q["t"] < b],
+                  "sfx": [(h["t"] - a, h["kind"], 0.55) for h in s.get("sfx", []) if a <= h["t"] < b]}
+            if f"mg_{k}.mov" in mo:
+                fx["overlay"] = (mo[f"mg_{k}.mov"], 0.1)
+            if k == 0 and "mg_title.mov" in mo:
+                fx["overlay"] = (mo["mg_title.mov"], 0.2)
+            if track:
+                fx["music"] = (track["path"], mpos, 0.32 if s.get("keep_audio", True) else 0.9)
+                mpos = (mpos + (b - a)) % max(30, (track.get("duration") or 180) - 10)
+            out = work / f"p{k:03d}.mp4"
+            await asyncio.to_thread(longform.part, src, a, b, out, None, 0, 0.3, None, None, False, 0.16, fx)
+            if not s.get("keep_audio", True):
+                fx["mute"] = True
+            parts.append(out)
+        if plan.get("end_card") and "mg_end.mov" in mo:
+            still = await asyncio.to_thread(frame, parts[-1], max(0, probe(parts[-1])["duration"] - 0.5), work / "still.jpg", 1920)
+            op = work / "p999.mp4"
+            await asyncio.to_thread(longform.still, still, op, None, 0, "", mo["mg_end.mov"])
+            parts.append(op)
+        _stage(pid, "Joining with transitions", 90)
+        final16 = work / "final16.mp4"
+        await asyncio.to_thread(longform.concat_xfade, parts, final16)
+        final = d / f"edit_v{len(p.get('history') or []) + 1}.mp4"
+        if p.get("aspect") in ("9:16", "1:1"):
+            _stage(pid, f"Reframing to {p['aspect']}", 94)
+            await asyncio.to_thread(_reframe, final16, final, p["aspect"])
+        else:
+            shutil.move(str(final16), final)
+        _stage(pid, "Preview + thumbnail", 96)
+        prev = final.with_name(final.stem + "_preview.mp4")
+        await asyncio.to_thread(longform.preview, final, prev)
+        thumb = await asyncio.to_thread(frame, final, min(2.0, probe(final)["duration"] / 3), d / "thumb.jpg", 960)
+        shutil.rmtree(work, ignore_errors=True)
+        return final, prev, thumb
+
+    async def process(self, pid):
+        _upd(pid, status="ingesting", error=None)
+        await self.ingest(pid)
+        _upd(pid, status="planning")
+        plan = await self.plan(pid)
+        _upd(pid, status="rendering")
+        final, prev, thumb = await self.render(pid, plan)
+        _stage(pid, "Quality check", 98)
+        dur = probe(final)["duration"]
+        qa = None
+        try:
+            p0 = db.find_one("eprojects", {"id": pid})
+            qa = await self.director._qa(final, dur, [], final.parent,
+                                         f"This is an edit the user asked for: \"{p0.get('prompt')}\" ({p0.get('aspect')}, about "
+                                         f"{p0.get('length')} s) from their own footage. Judge it against that request, not as "
+                                         f"a long YouTube video; a facecam in their footage is fine.")
+        except Exception as e:
+            log(f"editor: QA skipped: {e}", "warn")
+        p = db.find_one("eprojects", {"id": pid})
+        hist = list(p.get("history") or []) + [{"render_path": str(final), "preview_path": str(prev), "ts": time.time(),
+                                                "feedback": p.get("feedback"), "title": plan["title"]}]
+        _upd(pid, status="done", render_path=str(final), preview_path=str(prev), thumb_path=str(thumb), qa=qa,
+             history=hist, stage="Done", progress=100, feedback=None)
+        log(f"editor: project #{pid} rendered ({longform.ts(dur)})")
+
+
+def _cut_rate(path, dur):
+    r = subprocess.run([FFMPEG, "-hide_banner", "-t", str(dur), "-i", str(path), "-vf", "select='gt(scene,0.32)',showinfo",
+                        "-an", "-f", "null", "-"], capture_output=True, text=True, timeout=600)
+    return r.stderr.count("pts_time:") / max(1.0, dur / 60)
+
+
+def _image_clip(img, out, seconds):
+    W, H, F = 1920, 1080, 30
+    n = int(seconds * F)
+    run([FFMPEG, "-y", "-hide_banner", "-loglevel", "error", "-loop", "1", "-i", str(img), "-t", f"{seconds:.2f}",
+         "-f", "lavfi", "-t", f"{seconds:.2f}", "-i", "anullsrc=r=48000:cl=stereo",
+         "-filter_complex", f"[0:v]scale={W * 2}:{H * 2}:force_original_aspect_ratio=decrease,pad={W * 2}:{H * 2}:(ow-iw)/2:(oh-ih)/2:black,"
+                            f"zoompan=z='min(1+0.10*on/{n},1.10)':d={n}:s={W}x{H}:fps={F},format=yuv420p[v]",
+         "-map", "[v]", "-map", "1:a", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-c:a", "aac", "-shortest", str(out)])
+
+
+def _reframe(src, out, aspect):
+    """16:9 master -> 9:16 or 1:1: the picture fits the width, a blurred copy fills the rest."""
+    w, h = (1080, 1920) if aspect == "9:16" else (1080, 1080)
+    fc = (f"[0:v]split=2[a][b];[a]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},boxblur=30:3,"
+          f"eq=brightness=-0.12[bg];[b]scale={w}:-2[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,format=yuv420p[v]")
+    run([FFMPEG, "-y", "-hide_banner", "-loglevel", "error", "-i", str(src), "-filter_complex", fc, "-map", "[v]",
+         "-map", "0:a", *longform._venc(), *longform.AUD, "-movflags", "+faststart", str(out)], timeout=3600)
+
+
+def safe_name(name):
+    name = re.sub(r"[^\w.\- ]+", "_", Path(name).name).strip() or "file"
+    return name[:120]

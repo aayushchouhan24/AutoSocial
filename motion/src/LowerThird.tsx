@@ -27,7 +27,7 @@ export const LowerThird: React.FC<LowerThirdProps> = ({ who, text, channel }) =>
           translate: interpolate(frame, [out, durationInFrames], ["0px 0px", "-60px 0px"], { ...clamp, easing: Easing.in(Easing.cubic) }),
         }}
       >
-        <div style={{ display: "flex", alignItems: "stretch" }}>
+        {who ? <div style={{ display: "flex", alignItems: "stretch" }}>
           <div
             style={{
               width: 10,
@@ -48,7 +48,7 @@ export const LowerThird: React.FC<LowerThirdProps> = ({ who, text, channel }) =>
           >
             {who.toUpperCase()}
           </div>
-        </div>
+        </div> : null}
         <div
           style={{
             background: b.panel,
