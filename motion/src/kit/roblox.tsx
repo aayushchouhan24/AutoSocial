@@ -184,3 +184,48 @@ export const Moon: React.FC<{ p?: V3; size?: number; color?: string; glow?: bool
     {glow && <mesh><sphereGeometry args={[size * 1.6, 32, 24]} /><meshBasicMaterial color={color} transparent opacity={0.12} fog={false} /></mesh>}
   </group>
 );
+
+// ------------------------------------------------------------------ shot templates (camera that always frames right)
+type Cam = [number, number, number, number][];
+/** Camera keyframes for a classic shot of a subject standing at `at` = [x, z] and facing `face` radians (0 = toward +z,
+ *  the way Avatars/Blocky face by default). Spread the result into <World {...shot("close", {at: [0, 0]}, 4)}>.
+ *  kinds: close (face fills the frame) | medium (waist up) | wide (whole body + surroundings) | low (hero from below) |
+ *  high (looking down: small, lost) | over (over the shoulder of `at`, looking at `target`) | crowd (a group centred
+ *  on `at`, `size` = group width) | aerial (high above, slow orbit) | follow (behind and beside a walker, from `at` to `target`).
+ *  The camera always sits in FRONT of the face (or behind the shoulder for over/follow) and moves gently over `secs`. */
+export const shot = (kind: string, o: { at: [number, number]; face?: number; target?: [number, number]; size?: number; head?: number; scale?: number },
+  secs = 4): { cam: Cam; look: V3 } => {
+  const [x, z] = o.at, f = o.face ?? 0, sc = o.scale ?? 1, head = (o.head ?? 2.3) * sc;
+  const fx = Math.sin(f), fz = Math.cos(f);                        // the direction the subject faces
+  const at = (d: number, h: number, side = 0): [number, number, number] =>
+    [x + fx * d + Math.cos(f) * side, h, z + fz * d - Math.sin(f) * side];
+  const k = (a: [number, number, number], b: [number, number, number]): Cam => [[0, ...a], [secs, ...b]];
+  switch (kind) {
+    case "close": return { cam: k(at(4.6 * sc, head + 0.1, 0.4), at(3.8 * sc, head + 0.05, 0.3)), look: [x, head, z] };
+    case "medium": return { cam: k(at(8 * sc, head + 0.3, 1), at(7 * sc, head + 0.2, 0.6)), look: [x, head - 0.6 * sc, z] };
+    case "wide": return { cam: k(at(15 * sc, 4.5, 3), at(13 * sc, 4, 1.5)), look: [x, 1.4, z] };
+    case "low": return { cam: k(at(5.5 * sc, 0.7, 1), at(4.8 * sc, 0.6, 0.6)), look: [x, head + 0.4, z] };
+    case "high": return { cam: k(at(7 * sc, 11, 1), at(6 * sc, 10, 0.5)), look: [x, 0.5, z] };
+    case "aerial": {
+      const r = o.size ?? 30;
+      return { cam: Array.from({ length: 7 }, (_, i) => { const a = f + (i / 6) * 0.6 - 0.3; return [secs * i / 6, x + Math.sin(a) * r, r * 0.9, z + Math.cos(a) * r] as [number, number, number, number]; }),
+        look: [x, 0, z] };
+    }
+    case "crowd": {
+      const s = o.size ?? 8;
+      return { cam: k(at(s * 1.25 + 4, 3.2, 0), at(s * 1.1 + 3, 3, 0)), look: [x, 1.6, z] };
+    }
+    case "over": {
+      const [tx, tz] = o.target ?? [x + fx * 4, z + fz * 4];
+      const dx = tx - x, dz = tz - z, L = Math.hypot(dx, dz) || 1;
+      const bx = x - (dx / L) * 2.2 + (dz / L) * 0.9, bz = z - (dz / L) * 2.2 - (dx / L) * 0.9;
+      return { cam: k([bx, head + 0.4, bz], [bx + (dx / L) * 0.4, head + 0.35, bz + (dz / L) * 0.4]), look: [tx, head - 0.1, tz] };
+    }
+    case "follow": {
+      const [tx, tz] = o.target ?? [x + fx * 10, z + fz * 10];
+      const dx = tx - x, dz = tz - z, L = Math.hypot(dx, dz) || 1, ux = dx / L, uz = dz / L;
+      return { cam: [[0, x - ux * 6 + uz * 2.5, 3.2, z - uz * 6 - ux * 2.5], [secs, tx - ux * 6 + uz * 2.5, 3.2, tz - uz * 6 - ux * 2.5]], look: [tx, 1.6, tz] };
+    }
+    default: return { cam: k(at(8, 3, 1), at(7, 2.8, 0.6)), look: [x, 1.8, z] };
+  }
+};

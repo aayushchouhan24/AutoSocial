@@ -10,6 +10,8 @@ A Minecraft movie, not gameplay: textured voxel worlds, warm villages, cinematic
   to move from warm to cold. Always add `<Grade>` and `<Vignette>` after the World.
 
 ## Camera
+- Character beats: frame with `shot("close" | "medium" | "low" | "over" | "follow", {at: [x, z], face}, seconds)` spread
+  into <World>; establishing shots: `orbit()` or shot("aerial", {at, size}).
 - Low fov 35-45. Slow `orbit()` around a subject, slow dolly (2-3 keyframes), aerial establishing shots high above
   the village. Characters are small in wide shots; for a character beat go medium (camera 8-12 blocks away, y 3-5).
 - KEEP THE CAMERA OUTSIDE BUILDINGS unless the scene is inside a `<Room>` (then put the camera inside the room).

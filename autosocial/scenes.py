@@ -93,7 +93,11 @@ KIT_DOC = """KIT API (import from "../../kit"; units: px for 2D, grid blocks for
     face="smile|grin|laugh|shock|sad|worried|angry|sleepy" faceAt={[[t, face], ...]} accessory="none|halo|crown|headphones|glasses"
     action="none|wave|jump|cheer|point|laugh|lift|fly|fall|hold|crash" actionFrom look scale/> (about 2.5 units tall; face height
     y about 2.3); <City seed block shop trees/> toy town, roads along x=0 and z=0, yellow shop near (7, -7);
-    <Fire p size from light/> 3D flame; <Moon p size/>. World also takes fogDensity (0-1) or fogKeys={[[t, d], ...]} and fogColor.
+    <Fire p size from light/> 3D flame; <Moon p size/>.
+  CAMERA FOR 3D: use shot(kind, {at: [x, z], face, target, size}, seconds) and spread it: <World {...shot("close", {at: [0, 0]}, 4)} time="day">.
+    kinds: close (face fills the frame), medium, wide, low (heroic), high (small/lost), over (over the shoulder of `at` onto
+    `target`), crowd (a group centred on `at`, size = group width), aerial (above, slow orbit), follow (walker from at to
+    target). It always puts the camera in front of the face and never inside buildings. Prefer it to hand-written cam keys. World also takes fogDensity (0-1) or fogKeys={[[t, d], ...]} and fogColor.
 - 2D SETS AND FX: <Sky top bottom sun={{x, y, r}} moon={{x, y}} stars clouds>children</Sky> (x, y 0-1 of the frame);
   <Skyline top color seed lit speed/>; <Hills y colors/>; <House2D x y w wall roof lit doorOpen sign/> (x, y = bottom centre px);
   <Shop2D y h color name/>; <Fog2D density keys={[[t, d]]} color/>; <Flame2D x y size from/>; <LightRays x y color/>;

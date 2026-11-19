@@ -15,6 +15,10 @@ toy city, a narrator telling a story, the camera cutting between faces and place
   `<mesh>` box over the head), `action="crash"` for falls, `<Glow>`/`<Flash>` overlays for magic.
 
 ## Camera (this is what makes it look made, not generated)
+- ALWAYS frame with the shot templates: `<World {...shot("close", {at: [x, z], face: 0}, seconds)} ...>`. Stand the
+  subject at `at` facing the camera (Avatar `look` = the same `face`). Use close for reactions, crowd for groups,
+  over for one character talking to/laughing at another, low for the hero's big moment, aerial for the town, follow
+  for walking. Change the shot kind every scene.
 - Mostly CLOSE: the face and shoulders fill the frame. A close-up = camera 4-6 units from the face at head height
   (y 2.2-2.6), `look` at the head (y about 2.3), fov 35-45. Medium = 8-12 units away. Wide/aerial only for "the town" beats.
 - Every shot moves a little: slow push-in (cam keyframes 1-2 units closer over the shot) or a slow orbit.
