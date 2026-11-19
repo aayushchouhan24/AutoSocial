@@ -72,6 +72,8 @@ def speak(text: str, out: Path, voice="Matthew") -> float:
             r = polly.synthesize_speech(Engine=engine, OutputFormat="mp3", SampleRate="24000", Text=text[:2900],
                                         VoiceId=voice)
             out.write_bytes(r["AudioStream"].read())
+            from . import costs
+            costs.polly(len(text[:2900]), engine)
             return probe(out)["duration"]
         except Exception as e:
             last = e

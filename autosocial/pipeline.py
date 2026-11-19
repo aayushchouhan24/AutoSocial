@@ -3,7 +3,7 @@ import asyncio
 import json
 import time
 
-from . import db
+from . import costs, db
 from .config import CLIPS_DIR, DATA, RENDERS_DIR
 from .config import per_source
 from .events import log, publish
@@ -80,7 +80,8 @@ class Pipeline:
             _, _, kind, mid = await self.queue.get()
             try:
                 if kind == "process":
-                    await self._process(mid)
+                    with costs.ref("moment", mid):
+                        await self._process(mid)
                 else:
                     await self._render(mid, auto_edit=(kind == "improve"))
             except Exception as e:

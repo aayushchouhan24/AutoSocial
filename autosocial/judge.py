@@ -228,6 +228,8 @@ def ask(system, content, output_model, cfg):
         except anthropic.BadRequestError as e:
             log(f"fallback request rejected ({e.message}); retrying without fallbacks", "warn")
             resp = client.messages.parse(**kwargs)
+    from . import costs
+    costs.claude(resp.usage, output_model)        # billed even when the answer is unusable
     if resp.stop_reason == "refusal" or resp.parsed_output is None:
         raise RuntimeError(f"Claude returned no structured output (stop_reason={resp.stop_reason})")
     return resp

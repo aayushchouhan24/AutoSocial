@@ -2,6 +2,7 @@
 kit in motion/src/kit; the user's own uploaded images can be used in them), and motion/gen.mjs renders them.
 No image or video generation models: every frame is drawn by code. A scene that fails gets one repair round (Claude sees the
 error), then a plain title card, so one bad scene never sinks the video."""
+import contextvars
 import json
 import re
 import shutil
@@ -169,7 +170,8 @@ def render(shots, look, ctx, size, work: Path, cfg, progress=lambda m: None):
 
         progress("Writing the scenes")
         with ThreadPoolExecutor(4) as ex:
-            codes = list(ex.map(write, range(len(shots))))
+            # copy_context: thread-pool workers keep the cost attribution of this edit
+            codes = [f.result() for f in [ex.submit(contextvars.copy_context().run, write, i) for i in range(len(shots))]]
         fallback = {}
         for i, s in enumerate(shots):
             s["id"], s["out"] = f"S{i}", work / f"scene{i}.mp4"
@@ -191,7 +193,7 @@ def render(shots, look, ctx, size, work: Path, cfg, progress=lambda m: None):
             if rnd == 0 and errs:
                 bad = [int(k[1:]) for k in errs]
                 with ThreadPoolExecutor(4) as ex:
-                    fixed = list(ex.map(lambda i: write(i, errs[f"S{i}"], codes[i]), bad))
+                    fixed = [f.result() for f in [ex.submit(contextvars.copy_context().run, write, i, errs[f"S{i}"], codes[i]) for i in bad]]
                 for i, c in zip(bad, fixed):
                     codes[i] = c
                     if c is None:

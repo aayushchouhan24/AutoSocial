@@ -54,6 +54,7 @@ const TITLES = {
   accounts: ["Accounts", "Where approved clips get posted"],
   channels: ["Channels", "Twitch channels to watch"],
   settings: ["Settings", "Detection, AI agents, editing and posting"],
+  costs: ["Costs", "What AutoSocial costs to run: server, storage and AI, this month"],
   logs: ["Logs", "What the system is doing"],
   users: ["Users", "People who signed in with Google. Only users with access on can open the panel."],
 };
@@ -65,7 +66,7 @@ function go(page) {
   $("#sidebar").classList.remove("open");
   try { history.replaceState(null, "", "#" + page); } catch { }
   ({ review: loadReview, moments: loadMoments, schedule: loadSchedule, director: loadDirector, editor: loadEditor, accounts: loadAccounts,
-     channels: loadChannels, settings: loadSettings, logs: loadLogs, users: loadUsers, live: renderLive }[page] || (() => { }))();
+     channels: loadChannels, settings: loadSettings, costs: loadCosts, logs: loadLogs, users: loadUsers, live: renderLive }[page] || (() => { }))();
 }
 $$("#nav a").forEach(a => a.onclick = () => go(a.dataset.page));
 
@@ -809,6 +810,12 @@ const SMETA = [
   ["AI judge", "Decides what's worth a short and writes the first edit.", [
     ["claude_effort", "Effort", "low, medium or high (direct API models)"],
     ["whisper_model", "Speech model (GPU)", ""], ["whisper_cpu_model", "Speech model (CPU fallback)", ""]]],
+  ["Costs", "Prices used on the Costs page (USD). Claude prices are per 1M tokens; set them to your Bedrock rates.", [
+    ["price_claude_in", "Claude input", "per 1M tokens"], ["price_claude_out", "Claude output", "per 1M tokens"],
+    ["price_claude_cache_read", "Claude cache read", "per 1M tokens"], ["price_claude_cache_write", "Claude cache write", "per 1M tokens"],
+    ["price_polly_neural", "Polly neural", "per 1M characters"], ["price_polly_generative", "Polly generative", "per 1M characters"],
+    ["price_server_hour", "Server per hour", "EC2 instance"], ["price_disk_month", "Disk per month", ""], ["price_ip_hour", "Public IP per hour", ""],
+    ["price_s3_gb_month", "S3 per GB-month", ""]]],
   ["Critic and editor agents", "The critic scores the finished short; the editor fixes what it flags and re-renders.", [
     ["critic_enabled", "Run critic and editor", "Weights, edit rounds and target are under How the score is made"]]],
   ["Editing", "", [
@@ -864,6 +871,44 @@ $("#save-settings").onclick = async () => {
 
 // ---------------------------------------------------------------- logs
 const logLine = l => `<div class="${l.level}"><time>${new Date(l.ts * 1000).toLocaleTimeString()}</time>${esc(l.msg)}</div>`;
+// ---------------------------------------------------------------- costs
+const usd = (x, d = 2) => x == null ? "–" : "$" + (+x).toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d });
+const FEATURE = { judge: "Judge (is it a short? first edit)", critic: "Critic + re-edits (shorts)", director: "Director (long videos)",
+  editor: "Editor (plans)", scenes: "Editor (drawn scenes)", references: "Reference study", scanner: "Story scan", analytics: "Analytics lessons",
+  pipeline: "Clip pipeline", longform: "Long-form", voiceover: "Voiceover (AWS Polly)" };
+async function loadCosts() {
+  const c = await api("/api/costs");
+  const mx = Math.max(0.01, ...c.days.map(d => d.usd));
+  const items = Object.values(c.items);
+  $("#costs").innerHTML = `
+    <div class="cstats">
+      <div class="card"><div class="muted sm">This month so far</div><div class="cbig">${usd(c.so_far)}</div><div class="muted xs">server, storage and AI</div></div>
+      <div class="card"><div class="muted sm">Projected this month</div><div class="cbig">${usd(c.projected)}</div><div class="muted xs">at today's pace, server on 24/7</div></div>
+      <div class="card"><div class="muted sm">Today</div><div class="cbig">${usd(c.today)}</div><div class="muted xs">AI ${usd(c.ai_per_day)}/day on average</div></div>
+    </div>
+    <div class="cgrid">
+      <div class="card"><h2>Server and storage</h2><p class="muted sm">Fixed costs: they run whether or not videos are made. GPU work (speech-to-text, voices, rendering) is included here.</p>
+        <table class="ctable"><tr><th>What</th><th>This month</th><th>Full month</th></tr>
+        ${c.server.map(s => `<tr><td>${esc(s.what)}<div class="muted xs">${esc(s.note)}</div></td><td>${usd(s.usd)}</td><td>${usd(s.month)}</td></tr>`).join("")}</table></div>
+      <div class="card"><h2>AI (Claude on Bedrock)</h2><p class="muted sm">Every call metered: ${usd(c.ai_month)} this month. Prices: ${usd(c.prices.price_claude_in)} in / ${usd(c.prices.price_claude_out)} out per 1M tokens (Settings &gt; Costs).</p>
+        ${c.ai.length ? `<table class="ctable"><tr><th>Feature</th><th>Calls</th><th>Tokens in / out</th><th>Cost</th></tr>
+        ${c.ai.map(f => `<tr><td>${esc(FEATURE[f.feature] || f.feature)}</td><td>${f.calls}</td><td>${f.tin ? (f.tin / 1e6).toFixed(2) + "M / " + (f.tout / 1e6).toFixed(2) + "M" : "–"}</td><td>${usd(f.usd)}</td></tr>`).join("")}</table>`
+        : `<div class="empty"><b>Nothing metered yet</b>AI calls are counted from now on.</div>`}</div>
+    </div>
+    <div class="cgrid">
+      <div class="card"><h2>Cost per video</h2><p class="muted sm">AI cost of each item this month (server time not included).</p>
+        ${items.length ? items.map(g => `<div class="citem"><b>${esc(g.label)}</b> <span class="muted sm">${g.count} made · ${usd(g.usd)} total · ${usd(g.avg, 3)} each on average</span>
+          <div class="muted xs">Latest: ${g.recent.map(r => `#${esc(r.id)} ${usd(r.usd, 3)}`).join(" · ")}</div></div>`).join("")
+        : `<div class="empty"><b>No items yet</b>Shorts, Director videos and Editor edits appear as they're made.</div>`}</div>
+      <div class="card"><h2>AI cost per day</h2><p class="muted sm">Last 14 days.</p>
+        ${c.days.length ? `<div class="cbars">${c.days.map(d => `<div title="${d.day}: ${usd(d.usd)}"><i style="height:${Math.max(2, d.usd / mx * 100)}%"></i><span>${d.day.slice(8)}</span></div>`).join("")}</div>` : `<div class="muted sm">No data yet.</div>`}</div>
+    </div>
+    <div class="card"><h2>AWS bill (real)</h2><p class="muted sm">Month to date from AWS Cost Explorer for the whole AWS account, so it includes your other projects. About a day behind; refreshed every 6 hours.</p>
+      ${c.aws.ok ? `<table class="ctable"><tr><th>Service</th><th>Month to date</th></tr>${c.aws.services.map(s => `<tr><td>${esc(s.service)}</td><td>${usd(s.usd)}</td></tr>`).join("")}
+        <tr><td><b>Total</b></td><td><b>${usd(c.aws.total)}</b></td></tr></table>`
+      : `<div class="muted sm">Couldn't read the AWS bill: ${esc(c.aws.error || "")}</div>`}</div>`;
+}
+
 async function loadLogs() { $("#logs").innerHTML = (await api("/api/logs")).map(logLine).join(""); }
 
 // ---------------------------------------------------------------- realtime

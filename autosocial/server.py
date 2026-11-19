@@ -603,6 +603,12 @@ def editor_delete(pid: int):
     return {"ok": True}
 
 
+@app.get("/api/costs")
+def costs_report():
+    from . import costs
+    return costs.report()
+
+
 @app.get("/api/logs")
 def logs(limit: int = 200):
     return db.logs(limit)

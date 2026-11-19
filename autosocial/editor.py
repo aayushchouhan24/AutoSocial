@@ -21,7 +21,7 @@ from typing import List, Literal
 
 from pydantic import BaseModel
 
-from . import db, longform, scenes, storage
+from . import costs, db, longform, scenes, storage
 from .config import DATA, FFMPEG, PYTHON, yt_cookie_args
 from .events import log, on_loop, publish
 from .judge import _img, ask
@@ -180,7 +180,8 @@ class Editor:
             p = db.find_one("eprojects", {"status": "queued"}, sort=[("updated_at", 1)])
             if p:
                 try:
-                    await self.process(p["id"])
+                    with costs.ref("edit", p["id"]):
+                        await self.process(p["id"])
                 except Exception as e:
                     _upd(p["id"], status="failed", error=str(e)[-600:])
                     log(f"editor: project #{p['id']} failed: {e}", "error")

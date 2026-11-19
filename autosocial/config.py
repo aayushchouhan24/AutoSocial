@@ -155,6 +155,14 @@ DEFAULT_SETTINGS = {
     # --- posting
     "auto_approve": True,            # autopilot: no manual approval needed
     "auto_approve_min_confidence": 0.85,
+    # what things cost (USD), for the Costs page. Claude per 1M tokens (Opus 5.5 list price; set your Bedrock rate)
+    "price_claude_in": 4.0, "price_claude_out": 20.0, "price_claude_cache_read": 0.2, "price_claude_cache_write": 5.0,
+    "price_polly_neural": 16.0, "price_polly_generative": 30.0,         # per 1M characters
+    "price_server_hour": 0.8048,        # EC2 g6.xlarge on-demand, us-east-1
+    "price_disk_month": 24.0,           # 300 GB gp3 at $0.08/GB-month (3000 IOPS / 125 MB/s included)
+    "price_ip_hour": 0.005,             # public IPv4
+    "price_s3_gb_month": 0.023,         # S3 Standard
+    "server_since": 1795063001,         # current server launched 2026-11-19 04:36 UTC; hours are counted from here
     "max_clip_age_hours": 24,
     "queue_max": 30,                 # waiting clips kept; the lowest-scoring extras are deleted
     "queue_low_score": 70,           # once half the queue scores all_channels_min_score+, clips under this are deleted

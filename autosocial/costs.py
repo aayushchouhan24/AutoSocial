@@ -1,0 +1,165 @@
+"""What AutoSocial costs to run.
+- AI: every Claude call (judge.ask) and Polly voiceover is metered here: tokens -> dollars at the prices in
+  Settings, per day, per feature (the module that asked) and per item (a short, a Director video, an Editor edit).
+- Server: the EC2 instance, its disk, its public IP and S3 storage, from AWS list prices (Settings) and uptime.
+- AWS bill: the real month-to-date bill per service from Cost Explorer (whole AWS account, ~1 day behind).
+Local GPU work (Whisper, open-source TTS, rendering) is part of the server's hourly price, not extra."""
+import contextlib
+import contextvars
+import time
+from datetime import datetime, timezone
+
+from . import db
+
+REF: contextvars.ContextVar = contextvars.ContextVar("cost_ref", default=None)
+
+
+@contextlib.contextmanager
+def ref(kind, item_id):
+    """AI calls inside this block are charged to one item, e.g. with ref("moment", 12)."""
+    tok = REF.set(f"{kind}:{item_id}")
+    try:
+        yield
+    finally:
+        REF.reset(tok)
+
+
+def _day(ts=None):
+    return datetime.fromtimestamp(ts or time.time(), timezone.utc).strftime("%Y-%m-%d")
+
+
+def _add(kind, feature, usd, **counts):
+    inc = {"usd": usd, "calls": 1, **counts}
+    db.col("costs").update_one({"_id": f"{_day()}|{kind}|{feature}"},
+                               {"$inc": inc, "$set": {"day": _day(), "kind": kind, "feature": feature}}, upsert=True)
+    r = REF.get()
+    if r:
+        db.col("cost_items").update_one({"_id": r}, {"$inc": {"usd": usd, "calls": 1}, "$set": {"ts": time.time()}},
+                                        upsert=True)
+
+
+def claude(usage, output_model=None):
+    """Meter one Claude response's usage, charged to the feature (module) whose output schema was asked for.
+    Never raises: costs must not break the pipeline."""
+    try:
+        cfg = db.settings()
+        tin = getattr(usage, "input_tokens", 0) or 0
+        tout = getattr(usage, "output_tokens", 0) or 0
+        cr = getattr(usage, "cache_read_input_tokens", 0) or 0
+        cw = getattr(usage, "cache_creation_input_tokens", 0) or 0
+        usd = (tin * float(cfg["price_claude_in"]) + tout * float(cfg["price_claude_out"]) +
+               cr * float(cfg["price_claude_cache_read"]) + cw * float(cfg["price_claude_cache_write"])) / 1e6
+        feature = (getattr(output_model, "__module__", "") or "other").rsplit(".", 1)[-1]
+        _add("claude", feature, usd, tin=tin, tout=tout, cache_read=cr, cache_write=cw)
+    except Exception as e:
+        print(f"cost meter failed: {e}", flush=True)
+
+
+def polly(chars, engine):
+    try:
+        per_m = float(db.settings()["price_polly_generative" if engine == "generative" else "price_polly_neural"])
+        _add("polly", "voiceover", chars * per_m / 1e6, chars=chars)
+    except Exception as e:
+        print(f"cost meter failed: {e}", flush=True)
+
+
+# ---------------------------------------------------------------- server and storage
+def _month_start(now):
+    d = datetime.fromtimestamp(now, timezone.utc)
+    return datetime(d.year, d.month, 1, tzinfo=timezone.utc).timestamp()
+
+
+def _month_hours(now):
+    d = datetime.fromtimestamp(now, timezone.utc)
+    nxt = datetime(d.year + (d.month == 12), d.month % 12 + 1, 1, tzinfo=timezone.utc).timestamp()
+    return (nxt - _month_start(now)) / 3600
+
+
+def _s3_gb():
+    from . import storage
+    if not storage.enabled():
+        return 0.0
+    total = 0
+    for page in storage._s3().get_paginator("list_objects_v2").paginate(Bucket=storage.BUCKET):
+        total += sum(o["Size"] for o in page.get("Contents", []))
+    return total / 1e9
+
+
+def _aws_bill(now):
+    """Month-to-date AWS bill by service (Cost Explorer: $0.01 a request, so cached for 6 hours)."""
+    cached = db.col("cost_cache").find_one({"_id": "aws_bill"})
+    if cached and now - cached["ts"] < 6 * 3600:
+        return cached["data"]
+    try:
+        import boto3
+        start = datetime.fromtimestamp(_month_start(now), timezone.utc).strftime("%Y-%m-%d")
+        end = datetime.fromtimestamp(now + 86400, timezone.utc).strftime("%Y-%m-%d")
+        r = boto3.client("ce", region_name="us-east-1").get_cost_and_usage(
+            TimePeriod={"Start": start, "End": end}, Granularity="MONTHLY", Metrics=["UnblendedCost"],
+            GroupBy=[{"Type": "DIMENSION", "Key": "SERVICE"}])
+        rows = sorted(((g["Keys"][0], float(g["Metrics"]["UnblendedCost"]["Amount"]))
+                       for t in r["ResultsByTime"] for g in t["Groups"]), key=lambda x: -x[1])
+        data = {"services": [{"service": s, "usd": round(u, 2)} for s, u in rows if u >= 0.005],
+                "total": round(sum(u for _, u in rows), 2), "ok": True}
+    except Exception as e:
+        data = {"services": [], "total": None, "ok": False, "error": str(e)[:300]}
+    db.col("cost_cache").replace_one({"_id": "aws_bill"}, {"_id": "aws_bill", "ts": now, "data": data}, upsert=True)
+    return {**data, "fetched": now}
+
+
+def report():
+    now = time.time()
+    cfg = db.settings()
+    m0 = _month_start(now)
+    since = max(m0, float(cfg.get("server_since") or m0))
+    hours = (now - since) / 3600
+    mh = _month_hours(now)
+    run_h = (now - m0) / 3600
+    ebs = float(cfg["price_disk_month"])
+    s3_gb = _s3_gb()
+    server = [
+        {"what": "Server (EC2 g6.xlarge, GPU)", "usd": hours * float(cfg["price_server_hour"]),
+         "month": mh * float(cfg["price_server_hour"]), "note": f"{hours:.0f} h this month at ${float(cfg['price_server_hour']):.4f}/h"},
+        {"what": "Disk (300 GB gp3)", "usd": ebs * run_h / mh, "month": ebs, "note": f"${ebs:.2f}/month"},
+        {"what": "Public IPv4 address", "usd": hours * float(cfg["price_ip_hour"]), "month": mh * float(cfg["price_ip_hour"]),
+         "note": f"${float(cfg['price_ip_hour']):.3f}/h"},
+        {"what": "S3 storage", "usd": s3_gb * float(cfg["price_s3_gb_month"]) * run_h / mh,
+         "month": s3_gb * float(cfg["price_s3_gb_month"]), "note": f"{s3_gb:.1f} GB stored"},
+    ]
+    day0 = _day(m0)
+    rows = list(db.col("costs").find({"day": {"$gte": day0}}))
+    by_feature = {}
+    for r in rows:
+        k = (r["kind"], r["feature"])
+        f = by_feature.setdefault(k, {"kind": r["kind"], "feature": r["feature"], "usd": 0.0, "calls": 0, "tin": 0, "tout": 0})
+        for x in ("usd", "calls", "tin", "tout"):
+            f[x] += r.get(x, 0)
+    ai_month = sum(f["usd"] for f in by_feature.values())
+    days_in = max(1.0, run_h / 24)
+    by_day = {}
+    for r in db.col("costs").find({"day": {"$gte": _day(now - 13 * 86400)}}):
+        by_day[r["day"]] = by_day.get(r["day"], 0) + r["usd"]
+    kinds = {"moment": "Short", "dvideo": "Director video", "edit": "Editor edit"}
+    items = {}
+    for it in db.col("cost_items").find({"ts": {"$gte": m0}}):
+        kind, _, iid = it["_id"].partition(":")
+        g = items.setdefault(kind, {"label": kinds.get(kind, kind), "count": 0, "usd": 0.0, "recent": []})
+        g["count"] += 1
+        g["usd"] += it["usd"]
+        g["recent"].append({"id": iid, "usd": round(it["usd"], 4), "ts": it["ts"]})
+    for g in items.values():
+        g["avg"] = g["usd"] / max(1, g["count"])
+        g["recent"] = sorted(g["recent"], key=lambda x: -x["ts"])[:8]
+    fixed_month = sum(s["month"] for s in server)
+    so_far = sum(s["usd"] for s in server) + ai_month
+    return {
+        "now": now, "month_start": m0, "so_far": round(so_far, 2),
+        "projected": round(fixed_month + ai_month / days_in * (mh / 24), 2),
+        "today": round(sum(r["usd"] for r in rows if r["day"] == _day()) + fixed_month / (mh / 24), 2),
+        "server": [{**s, "usd": round(s["usd"], 2), "month": round(s["month"], 2)} for s in server],
+        "ai": sorted(({**f, "usd": round(f["usd"], 4)} for f in by_feature.values()), key=lambda f: -f["usd"]),
+        "ai_month": round(ai_month, 2), "ai_per_day": round(ai_month / days_in, 2),
+        "days": sorted(({"day": d, "usd": round(u, 2)} for d, u in by_day.items()), key=lambda x: x["day"]),
+        "items": items, "aws": _aws_bill(now),
+        "prices": {k: cfg[k] for k in cfg if k.startswith("price_")},
+    }

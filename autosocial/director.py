@@ -27,7 +27,7 @@ from typing import List, Literal
 
 from pydantic import BaseModel
 
-from . import db, longform, publisher
+from . import costs, db, longform, publisher
 from .config import CLIPS_DIR, DATA, FFMPEG, PYTHON, yt_cookie_args
 from .events import log, on_loop, publish
 from .judge import COPY_RULES, _img, ask
@@ -740,7 +740,8 @@ class Director:
     async def _next_job(self):
         v = db.find_one("dvideos", {"status": "planned"}, sort=[("id", 1)])
         if v:
-            await self.make(v["id"])
+            with costs.ref("dvideo", v["id"]):
+                await self.make(v["id"])
             return True
         link = (db.find_one("dlinks", {"status": "new", "priority": 1}, sort=[("id", 1)])
                 or db.find_one("dlinks", {"status": "new", "origin": "manual"}, sort=[("id", 1)]))
