@@ -409,6 +409,7 @@ function dvideoCard(v) {
         ${v.status === "ready" ? `<button class="btn sm" data-dv="post" data-id="${v.id}">Post now</button>` : ""}
         ${["rejected", "failed"].includes(v.status) ? `<button class="btn sm outline" data-dv="make" data-id="${v.id}">${v.status === "rejected" ? "Make anyway" : "Retry"}</button>` : ""}
         ${v.url ? `<a class="btn sm outline" target="_blank" rel="noopener" href="${esc(v.url)}">Watch on YouTube</a>` : ""}
+        ${v.full_url ? `<a class="btn sm ghost" href="${v.full_url}" target="_blank" rel="noopener">Full quality</a>` : ""}
         <button class="btn sm ghost" data-dd="${v.id}">${DVOPEN.has(v.id) ? "Hide" : "Storyboard"}</button>
         ${!["posted", "posting", "voicing", "rendering"].includes(v.status) ? `<button class="btn sm ghost" data-dv="delete" data-id="${v.id}">Delete</button>` : ""}</div>
       <div id="dd-${v.id}" ${DVOPEN.has(v.id) ? "" : "hidden"}>

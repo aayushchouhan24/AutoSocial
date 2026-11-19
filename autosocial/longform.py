@@ -274,13 +274,13 @@ def part(src: Path, a: float, b: float, out: Path, narr: Path | None = None, nar
     if fx.get("ass"):
         v += f",ass='{_font(Path(fx['ass']))}':fontsdir='{_font(ASSETS / 'fonts')}'"
     if chapter:                                 # title card: big, upper third, first ~2.8 s
-        v += "," + _lines(tmp.with_name(f"{tmp.name}_card"), wrap(chapter.upper(), 26, 2), FONT, 84, "white",
-                          "(w-tw)/2", "h*0.09", borderw=9).replace("x=(w-tw)/2:", "enable='between(t,0.12,2.9)':x=(w-tw)/2:")
+        v += "," + _lines(tmp.with_name(f"{tmp.name}_card"), wrap(chapter.upper(), 34, 2), FONT, 50, "white",
+                          "(w-tw)/2", "h*0.07", borderw=5).replace("x=(w-tw)/2:", "enable='between(t,0.12,2.9)':x=(w-tw)/2:")
     for i, (p0, p1, text) in enumerate(fx.get("popups") or []):
         if p0 >= total:
             continue
-        v += "," + _lines(tmp.with_name(f"{tmp.name}_pop{i}"), wrap(str(text).upper(), 22, 3), FONT, 96, "#FFE600",
-                          "(w-tw)/2", "h*0.16", borderw=10).replace(
+        v += "," + _lines(tmp.with_name(f"{tmp.name}_pop{i}"), wrap(str(text).upper(), 28, 2), FONT, 62, "#FFE600",
+                          "(w-tw)/2", "h*0.62", borderw=6).replace(
             "x=(w-tw)/2:", f"enable='between(t,{p0:.3f},{p1:.3f})':x=(w-tw)/2:")
     if credit:
         v += (f",drawtext=fontfile='{_font(FONT_BOLD)}':textfile='{_txt(tmp.with_name(tmp.name + '_cr.txt'), credit.replace(chr(10), ' '))}':"
@@ -352,6 +352,18 @@ def still(img: Path, out: Path, narr: Path | None, narr_len: float, text: str):
     run(cmd + ["-filter_complex", v + ";" + a, "-map", "[v]", "-map", "[a]", "-t", f"{total:.3f}", *_venc(), *AUD,
                "-movflags", "+faststart", str(out)])
     return total
+
+
+def preview(src: Path, out: Path):
+    """Light 720p copy for the panel player (the master is ~9 Mbps and stutters on normal connections)."""
+    head = FF + ["-i", str(src)]
+    tail = ["-vf", "scale=-2:720", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(out)]
+    try:
+        run(head + ["-c:v", "h264_nvenc", "-preset", "p4", "-b:v", "2500k", "-maxrate", "3500k", "-bufsize", "5M"] + tail,
+            timeout=1800)
+    except Exception:
+        run(head + ["-c:v", "libx264", "-preset", "veryfast", "-crf", "26"] + tail, timeout=3600)
+    return out
 
 
 def concat(parts, out: Path):

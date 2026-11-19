@@ -86,6 +86,15 @@ def install(app):
         u = current_user(request.session)
         if u and u.get("hasAccess"):
             request.state.user = u
+            if path.startswith("/media/") and os.getenv("MEDIA_ACCEL", "0") == "1":
+                # signed in: let Nginx stream the file itself (fast, proper seeking for big videos)
+                from urllib.parse import unquote
+                rel = unquote(path[len("/media/"):])
+                if ".." in rel.split("/") or rel.startswith("/"):
+                    return JSONResponse({"detail": "bad path"}, status_code=400)
+                from starlette.responses import Response
+                return Response(headers={"X-Accel-Redirect": "/_media/" + path[len("/media/"):],
+                                         "Cache-Control": "private, max-age=3600"})
             return await call_next(request)
         if path.startswith(("/api/", "/media/")):
             return JSONResponse({"detail": "access denied" if u else "sign in required"},

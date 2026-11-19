@@ -1135,21 +1135,21 @@ class Director:
             parts, chapters, t, t0, done = [], [], 0.0, _now(), []
             mstate = {"used": []}
             self._vstage(vid, "Rendering the cold open", 18, n_items * 30 + 30)
-            mont = await asyncio.to_thread(longform.montage, [(Path(segs[f["segment_id"]]["path"]), f["t"])
-                                                               for f in plan["hook_flashes"]], work / "flash.mp4")
+            # cold open: ONE ~6 s teaser of the video's best moment (quick cuts between unrelated clips confuse),
+            # with the hook as a small card, then straight into the first moment
+            f0 = plan["hook_flashes"][0]
+            tseg = segs[f0["segment_id"]]
+            ta = max(0.0, f0["t"] - 4.0)
+            tb = min(tseg["duration"], ta + 6.5)
+            mont = Path(tseg["path"])
             mood = ((plan.get("edit") or {}).get("cold_open_music") or "hype")
-            hfx = self._fx({"mode": "voiceover"}, {"music": mood, "captions": False}, {}, 0, 999, work, 0, mstate) \
+            hfx = self._fx({"mode": "voiceover"}, {"music": mood, "captions": False}, {}, ta, tb, work, 0, mstate) \
                 if mood != "none" else {}
-            if not vo.get("hook") and plan.get("hook"):
-                # one short beat per flash instead of a wall of text
-                import re as _re
-                beats = [x.strip() for x in _re.split(r"(?<=[.!?])\s+", plan["hook"]) if x.strip()]
-                md, nf = probe(mont)["duration"], max(1, len(plan["hook_flashes"]))
-                step = md / max(1, min(len(beats), nf))
-                hfx["popups"] = [(i * step + 0.1, (i + 1) * step - 0.05, b) for i, b in enumerate(beats[:nf])]
+            hfx["crop"] = 1.07
             hp = work / "p000.mp4"
-            hd = await asyncio.to_thread(longform.part, mont, 0, probe(mont)["duration"], hp, *(vo.get("hook") or (None, 0)),
-                                         0.15, None, None, False, 0.22, hfx)
+            hook_card = None if vo.get("hook") else (plan.get("hook") or "")[:70] or None
+            hd = await asyncio.to_thread(longform.part, mont, ta, tb, hp, *(vo.get("hook") or (None, 0)),
+                                         0.15, hook_card, credit(tseg), False, 0.22, hfx)
             parts.append(hp)
             done.append({"name": "Cold open", "path": str(hp), "dur": round(hd, 1)})
             chapters.append((0.0, "Intro"))
@@ -1196,7 +1196,12 @@ class Director:
                                          (None if vo.get("outro") else plan.get("outro")) or "NEW GTA 6 VIDEOS EVERY DAY")
             parts.append(op)
             final = await asyncio.to_thread(longform.concat, parts, work / "final.mp4")
-            for p in parts + [mont, still] + list(work.glob("cap*.ass")):
+            self._vstage(vid, "Making the preview for the panel", 98, 30)
+            try:
+                await asyncio.to_thread(longform.preview, final, work / "preview.mp4")
+            except Exception as e:
+                log(f"director: preview failed (the full video still works): {e}", "warn")
+            for p in parts + [still] + list(work.glob("cap*.ass")):
                 Path(p).unlink(missing_ok=True)
             for p, _ in vo.values():
                 p.unlink(missing_ok=True)
@@ -1227,6 +1232,7 @@ class Director:
                 _upd("dvideos", v["id"], status="posted", url=url, external_id=ext, posted_at=_now(), error=None)
                 db.update("dsegments", {"used_by": v["id"]}, status="used")
                 Path(v["render_path"]).unlink(missing_ok=True)          # video files are deleted after upload
+                Path(v["render_path"]).with_name("preview.mp4").unlink(missing_ok=True)
                 log(f"director: posted \"{v['plan']['title']}\" to {acc['name']}: {url}")
             except Exception as e:
                 msg = str(e)
@@ -1294,7 +1300,10 @@ def panel(director):
         s.pop("path", None)
     vids = db.find("dvideos", {}, sort=[("id", -1)], limit=30)
     for v in vids:
-        v["video_url"] = media_url(v["render_path"]) if v.get("render_path") and Path(v["render_path"]).exists() else None
+        rp = Path(v["render_path"]) if v.get("render_path") else None
+        pv = rp.with_name("preview.mp4") if rp else None
+        v["video_url"] = media_url(pv) if pv and pv.exists() else media_url(rp) if rp and rp.exists() else None
+        v["full_url"] = media_url(rp) if rp and rp.exists() else None
         v["thumb_url"] = media_url(v["thumb_path"]) if v.get("thumb_path") else None
         v["post_at"] = director.post_time(v["day"]) if v.get("day") else None
         v["parts_view"] = [{**p, "url": media_url(p["path"])} for p in (v.get("parts") or []) if Path(p["path"]).exists()]
