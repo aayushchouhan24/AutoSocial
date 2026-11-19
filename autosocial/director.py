@@ -115,6 +115,7 @@ class Analysis(BaseModel):
     topics: List[str]
     language: str
     short_worthy: bool
+    payoff_complete: bool
     short_title: str
 
 
@@ -140,6 +141,9 @@ Decide:
   "boat", "strip club", "glitch", "heist", "first impressions", "map", "graphics", "wildlife", "car crash").
 - language: two-letter code of the speech ("en", "hi", ...), "none" if no speech.
 - short_worthy: works ALONE as a 20-55 s vertical Short: instantly clear, payoff fast, no setup needed.
+- payoff_complete: false if the footage ENDS before the payoff is shown (e.g. someone says "here he comes" or
+  "swing first" and the clip stops before we see what happens, or the reaction is cut off). Check the last
+  frame and the last seconds of the transcript. A moment we can't see the end of is useless.
 - short_title: a Shorts title for it (under 60 chars).
 
 Copy rules:
@@ -469,7 +473,10 @@ class Director:
                 continue
             db.insert("dsegments", dict(FIELDS["dsegments"], key=key, source="twitch_clip", platform="twitch",
                                         login=login, channel=c["broadcaster_name"], url=c["url"], title=c["title"],
-                                        views=c["view_count"], created_at=_now(), updated_at=_now()))
+                                        views=c["view_count"], vod_id=c.get("vod_id") or None,
+                                        vod_offset=c.get("vod_offset"), clip_dur=c.get("duration"),
+                                        broadcaster_id=c.get("broadcaster_id"), clip_at=c.get("created_at"),
+                                        created_at=_now(), updated_at=_now()))
             n += 1
             if n >= 30:
                 break
@@ -812,7 +819,14 @@ class Director:
             thumb_t = min(max(a["thumb_t"], 0), dur - 0.2)
             thumb = await asyncio.to_thread(frame, path, thumb_t, SEG_DIR / f"{sid}.jpg", 480)
             langs = [l[:2] for l in (cfg.get("auto_languages") or [])]
+            if not a["payoff_complete"] and a["is_gta6"] and seg["source"] == "twitch_clip" and not seg.get("extended"):
+                longer = await self._extend_from_vod(seg, dur)
+                if longer:                       # analyse again with the extra footage
+                    _upd("dsegments", sid, status="new", path=str(longer), extended=True)
+                    log(f"director: #{sid} {seg.get('channel')}: clip ended before the payoff, took 25 s more from the VOD")
+                    return
             why = (None if a["is_gta6"] else "not GTA 6 gameplay") or \
+                  (None if a["payoff_complete"] else "the clip ends before the payoff") or \
                   (f"speech is {a['language']}" if langs and a["language"] not in langs + ["none", ""] else None) or \
                   (f"score {a['score']} below {cfg.get('dir_min_segment_score', 45)}"
                    if a["score"] < int(cfg.get("dir_min_segment_score", 45)) else None)
@@ -830,6 +844,34 @@ class Director:
             _upd("dsegments", sid, status="failed", error=str(e)[-400:])
             log(f"director: analysis #{sid} failed: {e}", "warn")
         publish("director", None)
+
+    async def _extend_from_vod(self, seg, dur):
+        """A viewer clip that stops too early: cut the same moment from the stream's VOD with 25 s more after it."""
+        helix = self.mgr.helix
+        vod_id, off = seg.get("vod_id"), seg.get("vod_offset")
+        try:
+            if not vod_id and helix and helix.enabled and seg.get("broadcaster_id") and seg.get("clip_at"):
+                # the stream was still live when we found the clip; its VOD exists now
+                vods = await helix.get("videos", {"user_id": seg["broadcaster_id"], "type": "archive", "first": 3})
+                at = datetime.fromisoformat(seg["clip_at"].replace("Z", "+00:00")).timestamp()
+                for v in vods:
+                    st = datetime.fromisoformat(v["created_at"].replace("Z", "+00:00")).timestamp()
+                    if st <= at:
+                        vod_id, off = v["id"], at - st - float(seg.get("clip_dur") or dur)
+                        break
+            if not vod_id or off is None:
+                return None
+            src = (await asyncio.to_thread(_ytdlp, ["-g", "-f", "best[height<=1080]/best",
+                                                    f"https://www.twitch.tv/videos/{vod_id}"], False, 120)).split()[0]
+            out = SEG_DIR / f"{seg['id']}_long.mp4"
+            a = max(0.0, float(off) - 6)
+            await asyncio.to_thread(run, [FFMPEG, "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{a:.2f}", "-i", src,
+                                          "-t", f"{dur + 6 + 25:.2f}", "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy",
+                                          "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", str(out)], None, 600)
+            return out if out.exists() and out.stat().st_size > 100000 else None
+        except Exception as e:
+            log(f"director: VOD extension failed for #{seg['id']}: {e}", "warn")
+            return None
 
     async def to_shorts(self, sid, path, a, dur):
         """A strong standalone moment also becomes a Short through the normal pipeline (judge, render, critic,
@@ -1145,7 +1187,6 @@ class Director:
             mood = ((plan.get("edit") or {}).get("cold_open_music") or "hype")
             hfx = self._fx({"mode": "voiceover"}, {"music": mood, "captions": False}, {}, ta, tb, work, 0, mstate) \
                 if mood != "none" else {}
-            hfx["crop"] = 1.07
             hp = work / "p000.mp4"
             hook_card = None if vo.get("hook") else (plan.get("hook") or "")[:70] or None
             hd = await asyncio.to_thread(longform.part, mont, ta, tb, hp, *(vo.get("hook") or (None, 0)),
@@ -1171,7 +1212,6 @@ class Director:
                     a = max(0.0, it["in_t"] - (nl * 0.6 if nl else 0))
                     duck = 0.16
                 fx = self._fx(it, edits.get(it["segment_id"]), s, a, b, work, k + 1, mstate)
-                fx["crop"] = 1.07                    # trims chat boxes / alerts at the frame edges
                 if "music" not in fx:                # a short music sting under the title card
                     from . import music as music_mod
                     st = mstate.get("sting") or music_mod.pick("hype", exclude=[x["id"] for x in mstate["used"]])

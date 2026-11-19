@@ -149,7 +149,9 @@ DEFAULT_SETTINGS = {
     "caption_font": "Montserrat Black",
     "continuous_clip": True,         # one uncut take per clip (keeps full context)
     "text_overlays": False,          # hook / context / credit text on the video (off = captions only)
-    "caption_words_per_chunk": 2,
+    "caption_words_per_chunk": 3,
+    "caption_style": "clean",        # clean = phrase in white, normal case; karaoke = old yellow word-by-word
+    "shorts_zooms": False,           # AI punch-in zooms in Shorts
     "sfx_enabled": True,
     # --- posting
     "auto_approve": True,            # autopilot: no manual approval needed

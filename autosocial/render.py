@@ -88,7 +88,9 @@ def build_ass(words, plan, layout, channel, dur, cfg, cards=()):
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, "
         "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, "
         "MarginR, MarginV, Encoding",
-        f"Style: Cap,{font},98,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,8,4,5,60,60,0,1",
+        (f"Style: Cap,{font},98,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,8,4,5,60,60,0,1"
+         if cfg.get("caption_style", "clean") == "karaoke" else
+         f"Style: Cap,Montserrat ExtraBold,70,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,5,2,5,80,80,0,1"),
         f"Style: Hook,{font},80,&H00101010,&H00101010,&H0000E5FF,&H0000E5FF,-1,0,0,0,100,100,0,0,3,20,0,8,60,60,0,1",
         f"Style: Ctx,Montserrat ExtraBold,44,&H00FFFFFF,&H00FFFFFF,&H40000000,&H40000000,-1,0,0,0,100,100,0,0,3,14,0,8,70,70,0,1",
         f"Style: Card,{font},66,&H00101010,&H00101010,&H00FFFFFF,&H00FFFFFF,-1,0,0,0,100,100,2,0,3,18,0,5,60,60,0,1",
@@ -110,8 +112,9 @@ def build_ass(words, plan, layout, channel, dur, cfg, cards=()):
         lines.append(f"Dialogue: 1,{_t(0)},{_t(dur)},Credit,,0,0,0,,{_esc(credit)}")
     # (chapter cards and "EARLIER..." boxes removed: they covered the video and looked cheap)
 
-    emph = {_norm(w) for w in plan.get("emphasis_words", []) if _norm(w)}
-    per = int(cfg.get("caption_words_per_chunk", 3))
+    clean = cfg.get("caption_style", "clean") != "karaoke"
+    emph = set() if clean else {_norm(w) for w in plan.get("emphasis_words", []) if _norm(w)}
+    per = max(3, int(cfg.get("caption_words_per_chunk", 3))) if clean else int(cfg.get("caption_words_per_chunk", 3))
     chunks, cur = [], []
     for w in words:
         if cur and (len(cur) >= per or w["s"] - cur[-1]["e"] > 0.5 or sum(len(x["w"]) for x in cur) > 16
@@ -125,6 +128,13 @@ def build_ass(words, plan, layout, channel, dur, cfg, cards=()):
         chunk_end = ch[-1]["e"] + 0.25
         if ci + 1 < len(chunks):
             chunk_end = min(chunk_end, chunks[ci + 1][0]["s"])
+        if clean:
+            # clean captions: the whole phrase, normal case, no colours or bouncing
+            txt = " ".join(f"{{\\fnDeva Black}}{_esc(x['w'])}{{\\fnMontserrat ExtraBold}}" if re.search(r"[ऀ-ॿ]", x["w"])
+                           else _esc(x["w"]) for x in ch)
+            if chunk_end > ch[0]["s"]:
+                lines.append(f"Dialogue: 0,{_t(ch[0]['s'])},{_t(chunk_end)},Cap,,0,0,0,,{{\\an5\\pos(540,{cap_y})}}{txt}")
+            continue
         for i, w in enumerate(ch):
             st = w["s"]
             en = ch[i + 1]["s"] if i + 1 < len(ch) else chunk_end
@@ -292,7 +302,7 @@ def render(raw: Path, plan: dict, words: list, channel: str, layout: str, faceca
               f"boxblur=20:2,eq=brightness=-0.15:saturation=1.2,scale=1080:1920[bg];"
               f"[b]scale=1400:-2:{SCALE},crop=1080:ih,{SHARP},setsar=1[fg];"
               f"[bg][fg]overlay=(W-w)/2:(H-h)/2[base];")
-    zooms = sorted(z for z in (M(float(z)) for z in plan.get("zoom_at", [])) if z is not None)
+    zooms = sorted(z for z in (M(float(z)) for z in plan.get("zoom_at", [])) if z is not None)         if cfg.get("shorts_zooms", False) else []          # off by default: punch-ins without a reason looked random
     v += f"[base]fps={fps}[f0];"
     if zooms:
         # eased punch-in: ramps in over 0.18 s, holds, eases out over 0.35 s (no hard jump)
