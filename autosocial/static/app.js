@@ -538,7 +538,7 @@ function uploadFile(pid, file, kind, onp) {
 
 async function loadEditor() {
   if (!EPID) {
-    const list = await api("/api/editor");
+    const list = await api("/api/editor/");
     $("#editor").innerHTML = `
       <div class="toolbar"><button class="btn" id="e-new">New edit</button>
         <span class="muted sm">Drop footage, reference videos or links, guidelines and assets, then say what to make: a 60 s hype edit, a 10 minute story, a vertical short, anything.</span></div>
@@ -546,7 +546,7 @@ async function loadEditor() {
           ${p.thumb_url ? `<img src="${p.thumb_url}" alt="">` : `<div class="dvid-ph">${esc(p.status)}</div>`}
           <div class="vbody"><div class="vtitle">${esc(p.name)}</div><div class="muted xs">${esc(p.aspect)} · ${esc(p.stage || p.status)} · ${ago(p.updated_at)}</div></div></div>`).join("")}</div>`
         : `<div class="empty"><b>No edits yet</b>Start one with New edit.</div>`}`;
-    $("#e-new").onclick = async () => { const r = await api("/api/editor", { method: "POST", body: { name: "New edit" } }); EPID = r.id; loadEditor(); };
+    $("#e-new").onclick = async () => { const r = await api("/api/editor/", { method: "POST", body: { name: "New edit" } }); EPID = r.id; loadEditor(); };
     $$("[data-open]").forEach(c => c.onclick = () => { EPID = +c.dataset.open; loadEditor(); });
     return;
   }
@@ -915,10 +915,10 @@ async function loadUsers() {
 }
 
 (async () => {
-  await loadMe();
-  SETTINGS = (await api("/api/settings")).values;
-  await refreshState();
-  (await api("/api/moments?limit=40")).forEach(m => MOMENTS.set(m.id, m)); renderFeed();
+  // in parallel: the server is far away (~0.3 s per round trip), so sequential calls added up
+  const [, s, st, ms] = await Promise.all([loadMe(), api("/api/settings"), api("/api/state"), api("/api/moments?limit=40")]);
+  SETTINGS = s.values; STATE = st; renderHealth();
+  ms.forEach(m => MOMENTS.set(m.id, m)); renderFeed();
   connect();
   go(TITLES[location.hash.slice(1)] ? location.hash.slice(1) : "live");
   setInterval(refreshState, 30000);

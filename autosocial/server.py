@@ -27,6 +27,20 @@ app.mount("/static", StaticFiles(directory=STATIC), name="static")
 auth.install(app)          # Google login; only users with hasAccess on can use the panel
 
 
+class _GZipNotMedia:
+    """gzip JSON/JS/CSS (the panel is ~115 KB of script); never videos under /media (breaks range requests)."""
+    def __init__(self, app):
+        from starlette.middleware.gzip import GZipMiddleware
+        self.app, self.gz = app, GZipMiddleware(app, minimum_size=1000)
+
+    async def __call__(self, scope, receive, send):
+        plain = scope["type"] != "http" or scope["path"].startswith("/media")
+        await (self.app if plain else self.gz)(scope, receive, send)
+
+
+app.add_middleware(_GZipNotMedia)
+
+
 @app.get("/")
 def index():
     # version assets by mtime so the browser never runs a stale app.js after an update
