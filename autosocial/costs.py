@@ -7,7 +7,7 @@ Local GPU work (Whisper, open-source TTS, rendering) is part of the server's hou
 import contextlib
 import contextvars
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from . import db
 
@@ -85,32 +85,67 @@ def _s3_gb():
     return total / 1e9
 
 
-def _aws_bill(now):
-    """Month-to-date AWS bill by service (Cost Explorer: $0.01 a request, so cached for 6 hours)."""
-    cached = db.col("cost_cache").find_one({"_id": "aws_bill"})
+GROUPS = {"service": "SERVICE", "region": "REGION", "usage": "USAGE_TYPE", "instance": "INSTANCE_TYPE",
+          "operation": "OPERATION", "type": "RECORD_TYPE"}
+PERIODS = ("month", "last_month", "7d", "30d", "90d", "year")
+
+
+def _period(name, now):
+    d = datetime.fromtimestamp(now, timezone.utc).date()
+    tomorrow = d + timedelta(days=1)
+    if name == "last_month":
+        first = d.replace(day=1)
+        start = (first - timedelta(days=1)).replace(day=1)
+        return start, first
+    if name in ("7d", "30d", "90d"):
+        return tomorrow - timedelta(days=int(name[:-1])), tomorrow
+    if name == "year":
+        return d.replace(month=1, day=1), tomorrow
+    return d.replace(day=1), tomorrow
+
+
+def aws_bill(period="month", group="service", now=None):
+    """The real AWS bill (whole account) from Cost Explorer: charges before credits grouped by `group`, the
+    credits applied, and a daily total. Cost Explorer bills $0.01 a request, so each view is cached 6 hours."""
+    now = now or time.time()
+    period = period if period in PERIODS else "month"
+    group = group if group in GROUPS else "service"
+    key = f"aws_bill|{period}|{group}"
+    cached = db.col("cost_cache").find_one({"_id": key})
     if cached and now - cached["ts"] < 6 * 3600:
-        return cached["data"]
+        return {**cached["data"], "fetched": cached["ts"]}
     try:
         import boto3
-        start = datetime.fromtimestamp(_month_start(now), timezone.utc).strftime("%Y-%m-%d")
-        end = datetime.fromtimestamp(now + 86400, timezone.utc).strftime("%Y-%m-%d")
+        start, end = _period(period, now)
+        tp = {"Start": start.isoformat(), "End": end.isoformat()}
         ce = boto3.client("ce", region_name="us-east-1")
-        period = {"Start": start, "End": end}
-        # charges before credits, per service (credits would net most lines to 0)
-        r = ce.get_cost_and_usage(TimePeriod=period, Granularity="MONTHLY", Metrics=["UnblendedCost"],
-                                  GroupBy=[{"Type": "DIMENSION", "Key": "SERVICE"}],
-                                  Filter={"Not": {"Dimensions": {"Key": "RECORD_TYPE", "Values": ["Credit", "Refund"]}}})
-        rows = sorted(((g["Keys"][0], float(g["Metrics"]["UnblendedCost"]["Amount"]))
-                       for t in r["ResultsByTime"] for g in t["Groups"]), key=lambda x: -x[1])
-        c = ce.get_cost_and_usage(TimePeriod=period, Granularity="MONTHLY", Metrics=["UnblendedCost"],
+        no_credits = {"Not": {"Dimensions": {"Key": "RECORD_TYPE", "Values": ["Credit", "Refund"]}}}
+        # charges before credits (credits would net most lines to 0)
+        r = ce.get_cost_and_usage(TimePeriod=tp, Granularity="MONTHLY", Metrics=["UnblendedCost", "UsageQuantity"],
+                                  GroupBy=[{"Type": "DIMENSION", "Key": GROUPS[group]}],
+                                  **({} if group == "type" else {"Filter": no_credits}))
+        sums = {}
+        for t in r["ResultsByTime"]:
+            for g in t["Groups"]:
+                k = g["Keys"][0] or "(none)"
+                u = sums.setdefault(k, [0.0, 0.0])
+                u[0] += float(g["Metrics"]["UnblendedCost"]["Amount"])
+                u[1] += float(g["Metrics"]["UsageQuantity"]["Amount"])
+        rows = [{"name": k, "usd": round(v[0], 2), "qty": round(v[1], 2)} for k, v in sums.items() if abs(v[0]) >= 0.005]
+        rows.sort(key=lambda x: -x["usd"])
+        c = ce.get_cost_and_usage(TimePeriod=tp, Granularity="MONTHLY", Metrics=["UnblendedCost"],
                                   Filter={"Dimensions": {"Key": "RECORD_TYPE", "Values": ["Credit", "Refund"]}})
         credits = sum(float(t["Total"]["UnblendedCost"]["Amount"]) for t in c["ResultsByTime"])
-        gross = sum(u for _, u in rows)
-        data = {"services": [{"service": s, "usd": round(u, 2)} for s, u in rows if u >= 0.005],
-                "total": round(gross, 2), "credits": round(credits, 2), "paid": round(gross + credits, 2), "ok": True}
+        dd = ce.get_cost_and_usage(TimePeriod=tp, Granularity="DAILY", Metrics=["UnblendedCost"], Filter=no_credits)
+        days = [{"day": t["TimePeriod"]["Start"], "usd": round(float(t["Total"]["UnblendedCost"]["Amount"]), 2)}
+                for t in dd["ResultsByTime"]]
+        gross = sum(x["usd"] for x in rows if group != "type" or x["name"] not in ("Credit", "Refund"))
+        data = {"rows": rows, "days": days, "total": round(gross, 2), "credits": round(credits, 2),
+                "paid": round(gross + credits, 2), "start": tp["Start"], "end": tp["End"], "period": period,
+                "group": group, "ok": True}
     except Exception as e:
-        data = {"services": [], "total": None, "ok": False, "error": str(e)[:300]}
-    db.col("cost_cache").replace_one({"_id": "aws_bill"}, {"_id": "aws_bill", "ts": now, "data": data}, upsert=True)
+        data = {"rows": [], "days": [], "total": None, "ok": False, "error": str(e)[:300], "period": period, "group": group}
+    db.col("cost_cache").replace_one({"_id": key}, {"_id": key, "ts": now, "data": data}, upsert=True)
     return {**data, "fetched": now}
 
 
@@ -167,6 +202,6 @@ def report():
         "ai": sorted(({**f, "usd": round(f["usd"], 4)} for f in by_feature.values()), key=lambda f: -f["usd"]),
         "ai_month": round(ai_month, 2), "ai_per_day": round(ai_month / days_in, 2),
         "days": sorted(({"day": d, "usd": round(u, 2)} for d, u in by_day.items()), key=lambda x: x["day"]),
-        "items": items, "aws": _aws_bill(now),
+        "items": items,
         "prices": {k: cfg[k] for k in cfg if k.startswith("price_")},
     }

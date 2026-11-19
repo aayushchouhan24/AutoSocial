@@ -20,7 +20,6 @@ class EPlan:            # stands in for an output schema defined in autosocial.e
 def test_costs():
     db.col("costs").delete_many({})
     db.col("cost_items").delete_many({})
-    costs._aws_bill = lambda now: {"services": [], "total": 0, "ok": True}
     use = SimpleNamespace(input_tokens=1_000_000, output_tokens=100_000, cache_read_input_tokens=0, cache_creation_input_tokens=0)
     with costs.ref("edit", 7):
         costs.claude(use, EPlan)          # $5 in + $2.50 out at the default prices

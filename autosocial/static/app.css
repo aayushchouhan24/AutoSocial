@@ -349,3 +349,8 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 .cbars i { width: 100%; background: var(--info); border-radius: 4px 4px 0 0; display: block; }
 .cbars span { font-size: 10px; color: var(--muted-fg); }
 @media (max-width: 1000px) { .cstats, .cgrid { grid-template-columns: minmax(0, 1fr); } }
+.bfilters { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 10px 0 14px; }
+.bfilters label { display: flex; gap: 6px; align-items: center; color: var(--muted-fg); }
+.bfilters select { height: 30px; }
+.bsum { display: flex; flex-wrap: wrap; gap: 28px; margin-bottom: 8px; }
+.bsum div { display: flex; flex-direction: column; } .bsum b { font-size: 20px; font-variant-numeric: tabular-nums; }

@@ -609,6 +609,14 @@ def costs_report():
     return costs.report()
 
 
+@app.get("/api/costs/aws")
+def costs_aws(period: str = "month", group: str = "service", refresh: bool = False):
+    from . import costs
+    if refresh:                                   # bypass the 6 h cache (costs $0.03 in Cost Explorer requests)
+        costs.db.col("cost_cache").delete_one({"_id": f"aws_bill|{period}|{group}"})
+    return costs.aws_bill(period, group)
+
+
 @app.get("/api/logs")
 def logs(limit: int = 200):
     return db.logs(limit)
