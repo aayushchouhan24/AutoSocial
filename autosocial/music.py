@@ -32,7 +32,7 @@ def tracks():
 def _energy(path):
     import numpy as np
     pcm = subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error", "-i", str(path), "-ac", "1", "-ar", "4000",
-                          "-f", "s16le", "pipe:1"], capture_output=True).stdout
+                          "-f", "s16le", "pipe:1"], capture_output=True, timeout=300).stdout
     a = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
     if not len(a):
         return 0.5
