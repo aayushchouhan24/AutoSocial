@@ -691,7 +691,8 @@ async function loadAccounts() {
     toast("Google client saved."); loadAccounts();
   });
   $("#yt-connect").onclick = async () => {
-    const { url } = await api("/api/accounts/youtube/auth_url", { method: "POST" });
+    const { url, web } = await api("/api/accounts/youtube/auth_url", { method: "POST" });
+    if (web) { location.href = url; return; }  // Google returns to /api/accounts/youtube/callback
     window.open(url, "_blank", "noopener");
     $("#yt-paste").style.display = "grid"; $("#yt-url").focus();
   };

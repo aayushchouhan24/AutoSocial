@@ -85,12 +85,17 @@ def youtube_connect():
                                       slots=db.FIELDS["accounts"]["slots"], privacy="public", created_at=time.time()))
 
 
-def youtube_auth_url():
-    """Step 1 of connecting from the panel: Google's consent page. After approving, the browser goes to a
-    localhost address that doesn't load; the user pastes that address back (desktop OAuth clients can only
-    redirect to localhost)."""
+def youtube_is_web_client():
+    return "web" in json.loads(YT_CLIENT_SECRET.read_text(encoding="utf8"))
+
+
+def youtube_auth_url(base: str):
+    """Step 1 of connecting from the panel: Google's consent page. A Web OAuth client redirects back to
+    {base}/api/accounts/youtube/callback and finishes on its own; a Desktop client can only redirect to
+    localhost, so the user pastes that address back."""
     from google_auth_oauthlib.flow import Flow
-    flow = Flow.from_client_secrets_file(str(YT_CLIENT_SECRET), scopes=YT_SCOPES, redirect_uri="http://localhost:8765/")
+    redirect = base + "/api/accounts/youtube/callback" if youtube_is_web_client() else "http://localhost:8765/"
+    flow = Flow.from_client_secrets_file(str(YT_CLIENT_SECRET), scopes=YT_SCOPES, redirect_uri=redirect)
     url, state = flow.authorization_url(access_type="offline", prompt="consent", include_granted_scopes="true")
     _pending_flows[state] = (flow, time.time())
     for k in [k for k, (_, t) in _pending_flows.items() if time.time() - t > 3600]:

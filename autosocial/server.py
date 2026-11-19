@@ -373,10 +373,23 @@ async def youtube_connect():
 
 
 @app.post("/api/accounts/youtube/auth_url")
-def youtube_auth_url():
+def youtube_auth_url(request: Request):
     if not publisher.youtube_has_client():
         raise HTTPException(400, "upload your Google OAuth client file first")
-    return {"url": publisher.youtube_auth_url()}
+    base = auth.PUBLIC_URL or str(request.base_url).rstrip("/")
+    return {"url": publisher.youtube_auth_url(base), "web": publisher.youtube_is_web_client()}
+
+
+@app.get("/api/accounts/youtube/callback")
+async def youtube_callback(request: Request):
+    """Google sends the browser here (Web OAuth client); finish, then back to the Accounts page."""
+    from fastapi.responses import RedirectResponse
+    try:
+        await asyncio.to_thread(publisher.youtube_finish, str(request.url))
+        events.log("YouTube channel connected (with analytics + playlists)")
+    except Exception as e:
+        events.log(f"YouTube connect failed: {e}")
+    return RedirectResponse("/#accounts")
 
 
 class PastedUrl(BaseModel):
