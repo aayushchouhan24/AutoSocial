@@ -481,7 +481,6 @@ def _eview(p):
 
 
 @app.get("/api/editor")
-@app.get("/api/editor/")  # live nginx 301s /api/editor -> /api/editor/
 def editor_list():
     return [_eview(p) for p in db.find("eprojects", {}, sort=[("id", -1)], limit=50,
                                        fields=["name", "status", "stage", "progress", "thumb_path", "updated_at", "aspect"])]
@@ -497,7 +496,6 @@ class EProjectIn(BaseModel):
 
 
 @app.post("/api/editor")
-@app.post("/api/editor/")
 def editor_create(p: EProjectIn):
     from .editor import FIELDS as EF
     pid = db.insert("eprojects", dict(EF, name=(p.name or "New edit")[:80], created_at=time.time(), updated_at=time.time()))
