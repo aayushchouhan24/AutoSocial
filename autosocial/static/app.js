@@ -528,7 +528,7 @@ const EBUSY = ["queued", "ingesting", "planning", "rendering"];
 // keep in sync with STYLES in autosocial/scenes.py
 const ELOOKS = [["auto", "AI picks"], ["stickman", "Stickman"], ["minecraft", "Minecraft-style voxel"], ["roblox", "Roblox-style blocky"],
   ["cartoon", "Flat cartoon"], ["kinetic", "Kinetic text"], ["infographic", "Infographic"], ["product", "Product launch"],
-  ["cinematic", "Cinematic (AI images)"], ["anime", "Anime (AI images)"], ["documentary", "Documentary (AI images)"]];
+  ["cinematic", "Cinematic"], ["anime", "Anime"], ["documentary", "Documentary"]];
 
 function uploadFile(pid, file, kind, onp) {
   return new Promise((ok, bad) => {

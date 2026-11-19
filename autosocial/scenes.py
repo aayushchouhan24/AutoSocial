@@ -1,8 +1,7 @@
 """Generated scenes: video with no footage. Claude writes each scene as a small Remotion component (built from the
-kit in motion/src/kit), AI images come from Stable Diffusion 3.5 on Bedrock for the looks code can't draw
-(cinematic, anime), and motion/gen.mjs renders them. A scene that fails gets one repair round (Claude sees the
+kit in motion/src/kit; the user's own uploaded images can be used in them), and motion/gen.mjs renders them.
+No image or video generation models: every frame is drawn by code. A scene that fails gets one repair round (Claude sees the
 error), then a plain title card, so one bad scene never sinks the video."""
-import base64
 import json
 import re
 import shutil
@@ -17,33 +16,33 @@ from .events import log
 from .judge import ask
 
 MOTION_DIR = Path(__file__).resolve().parent.parent / "motion"
-IMAGE_MODEL, IMAGE_REGION = "stability.sd3-5-large-v1:0", "us-west-2"
-_denied = set()                    # models this account was refused (cleared on restart)
 
-# look -> (label, how to draw it, needs AI images)
+# look -> (label, how to draw it)
 STYLES = {
     "stickman": ("Stickman explainer", "Classic stick-figure animation: <Stickman> characters acting out the story on a light flat "
                  "background (cream, white or pastel), a <Ground> line, <Bubble> speech bubbles, simple props drawn as SVG "
-                 "shapes. Funny, expressive poses; change pose every 1-2 s. Thick black lines, one accent color.", False),
+                 "shapes. Funny, expressive poses; change pose every 1-2 s. Thick black lines, one accent color."),
     "minecraft": ("Minecraft-style voxel", "Blocky voxel world in 3D: <World> with <Terrain>, <Tree>, <Block> builds and <Blocky> "
                   "characters (skin steve/zombie). Bright sky, sweeping camera moves between 2-3 keyframes, build things block "
-                  "by block by showing more blocks over time.", False),
+                  "by block by showing more blocks over time."),
     "roblox": ("Roblox-style blocky", "Roblox-like blocky 3D: <World> with flat colored platforms made of <Block> (type can be any "
-               "CSS color), obby/parkour courses, bright saturated colors, <Blocky skin=\"noob\"> characters doing jump/dance.", False),
+               "CSS color), obby/parkour courses, bright saturated colors, <Blocky skin=\"noob\"> characters doing jump/dance."),
     "cartoon": ("Flat cartoon", "Flat vector cartoon: bold shapes drawn with SVG/divs, rounded characters (circles, rounded rects) "
-                "with simple faces, bright palette, squash-and-stretch with usePop/spring, playful camera.", False),
+                "with simple faces, bright palette, squash-and-stretch with usePop/spring, playful camera."),
     "kinetic": ("Kinetic typography", "Text-driven motion design: big bold words animating in (<Title>, custom spring text), "
-                "shapes and lines sweeping, strong contrast, one or two accent colors, fast rhythm.", False),
+                "shapes and lines sweeping, strong contrast, one or two accent colors, fast rhythm."),
     "infographic": ("Infographic / explainer", "Clean data explainer: <Bars> charts, big numbers counting up, icons drawn with SVG, "
-                    "arrows and labels, calm gradient background, clear hierarchy.", False),
+                    "arrows and labels, calm gradient background, clear hierarchy."),
     "product": ("Product launch", "Premium launch film: dark background, glowing gradients, product name revealed with <Title>, "
-                "feature callouts sliding in, slow push-in <Camera>, light particles, a confident end line.", False),
-    "cinematic": ("Cinematic (AI images)", "Cinematic live-action look: full-frame AI images (<Still> with slow camera moves), "
-                  "<Film> letterbox and grain, <Vignette>, weather <Particles> when it fits, short bold captions.", True),
-    "anime": ("Anime (AI images)", "Anime look: AI images in anime style (<Still>), speed of cuts like an anime trailer, <Flash> "
-              "and <Shake> on hits, sparkle/speed particles, bold Japanese-trailer style captions.", True),
-    "documentary": ("Documentary (AI images)", "Documentary look: realistic AI images with slow Ken Burns moves (<Still>), calm "
-                    "lower-third style text, <Vignette>, no gimmicks.", True),
+                "feature callouts sliding in, slow push-in <Camera>, light particles, a confident end line."),
+    "cinematic": ("Cinematic", "Movie-trailer look drawn in code: layered silhouettes (SVG skylines, mountains, figures) against "
+                  "dramatic gradient skies, volumetric light rays, lens flares, slow parallax camera, <Film> letterbox and "
+                  "grain, <Vignette>, weather <Particles>, big serif title cards, hard cuts to black."),
+    "anime": ("Anime", "Anime-trailer look drawn in code: radial speed lines, impact frames (black/white flash with a "
+              "silhouette), sharp diagonal panels, cel-shaded gradient skies, sakura/sparkle particles, <Flash> and "
+              "<Shake> on hits, huge bold captions that slam in."),
+    "documentary": ("Documentary", "Clean documentary look: maps and routes drawn in SVG, timelines, dates and numbers that "
+                    "count up, quote cards, slow drifting <Camera>, calm lower-third text, <Vignette>, no gimmicks."),
 }
 
 KIT_DOC = """KIT API (import from "../../kit"; units: px for 2D, grid blocks for 3D; t = seconds into THIS scene):
@@ -83,7 +82,8 @@ Output only the file content. Rules:
 - If there is narration, show it with <Caption text=... start={VO_START} end={VO_END} /> unless the style says otherwise,
   and time the action to it.
 - Use the kit (documented below) as building blocks; add your own SVG/divs/three.js for anything else.
-- Images: only the file names listed under IMAGES, via <Still src="..."/> or <Img src={staticFile("...")}/>.
+- Images: only the user's files listed under IMAGES (use them where they fit), via <Still src="..."/> or
+  <Img src={staticFile("...")}/>. Never invent image files: draw everything else with SVG, divs or three.js.
 """
 
 
@@ -132,33 +132,6 @@ def write_scene(shot, look, ctx, size, cfg, error=None, prev=None):
     code = _strip(ask(sys, [{"type": "text", "text": text}], SceneCode, cfg).parsed_output.code)
     check(code)
     return code
-
-
-def gen_images(prompts, look, aspect, out_dir: Path, tag):
-    """AI stills (Stable Diffusion 3.5 Large, ~$0.08 each). Returns the file names that worked; none when the
-    account was refused access earlier in this run of the app (the scenes are then drawn instead)."""
-    if IMAGE_MODEL in _denied:
-        return []
-    import boto3
-    client = boto3.client("bedrock-runtime", region_name=IMAGE_REGION)
-    prefix = {"anime": "anime key visual, cel shading, detailed, ", "cinematic": "cinematic film still, 35mm, dramatic lighting, ",
-              "documentary": "documentary photo, natural light, realistic, "}.get(look, "")
-    names = []
-    for i, p in enumerate(prompts):
-        name = f"{tag}_{i}.jpg"
-        try:
-            body = {"prompt": (prefix + p)[:9000], "aspect_ratio": aspect if aspect in ("16:9", "9:16", "1:1") else "16:9",
-                    "output_format": "jpeg", "negative_prompt": "text, watermark, logo, blurry, deformed hands"}
-            r = client.invoke_model(modelId=IMAGE_MODEL, body=json.dumps(body))
-            d = json.loads(r["body"].read())
-            (out_dir / name).write_bytes(base64.b64decode(d["images"][0]))
-            names.append(name)
-        except Exception as e:
-            log(f"editor: image {i + 1} for scene {tag} failed: {str(e)[:200]}", "warn")
-            if "AccessDenied" in type(e).__name__ or "AccessDenied" in str(e):
-                _denied.add(IMAGE_MODEL)   # account can't use the model (e.g. no payment method): stop asking
-                break
-    return names
 
 
 def _node_render(job_dir: Path, public: Path, size, scenes, work: Path):

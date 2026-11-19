@@ -152,13 +152,12 @@ guidelines and the style of their references (style notes). Output a shot list i
 - notes_for_user: 1-3 sentences on the choices you made (and anything you couldn't do).
 Make it feel hand-edited: strong opening in the first 3 seconds, rhythm that matches the references, no filler.
 
-GENERATED SCENES (no footage needed): a shot with file "" is a scene made from scratch (animation, or AI images
-for the image styles). For it:
+GENERATED SCENES (no footage needed): a shot with file "" is a scene made from scratch, drawn as animation (no
+image generation: the user's uploaded images can appear in scenes). For it:
 - scene: a full visual description: setting, characters, what each does second by second, camera, mood, on-screen
   text. Another artist draws it from this alone, so be concrete and visual. Keep each scene to one clear idea.
 - narration: the voiceover line spoken over it ("" for none). About 2.5 words per second of the scene.
-- images: for image styles (cinematic, anime, documentary) 1-3 detailed image prompts (subject, setting,
-  lighting, composition, no text in the image); [] for drawn styles.
+- images: names of the user's uploaded images to show in this scene, or [].
 - in_t 0, out_t = seconds on screen (2-12). card: big on-screen words if any.
 For footage shots leave scene, narration "" and images [].
 With no footage every shot is a scene: open with a hook scene, build the story, end on a payoff. Use scenes with
@@ -410,7 +409,7 @@ class Editor:
         return final, prev, thumb
 
     async def _scenes(self, pid, p, plan, idx, size, work, cfg):
-        """Voiceover, AI images and the drawn scenes for the generated shots. Returns {shot index: (video, voice)}."""
+        """Voiceover and the drawn scenes for the generated shots. Returns {shot index: (video, voice)}."""
         look = plan.get("look") or "kinetic"
         shots = [dict(plan["shots"][k], index=n, seconds=plan["shots"][k]["out_t"]) for n, k in enumerate(idx)]
         voices = {}
@@ -431,12 +430,12 @@ class Editor:
             elif s.get("narration"):
                 s["vo"] = (0.2, s["seconds"] - 0.3)                 # captions only
         (work / "public").mkdir(exist_ok=True)
-        aspect = {(1080, 1920): "9:16", (1080, 1080): "1:1"}.get(tuple(size), "16:9")
-        if scenes.STYLES.get(look, ("", "", False))[2] or any(s.get("images") for s in shots):
-            _stage(pid, "Generating images", 55)
-            for n, s in enumerate(shots):
-                prompts = (s.get("images") or [s["scene"][:600]])[:3]
-                s["images"] = await asyncio.to_thread(scenes.gen_images, prompts, look, aspect, work / "public", f"s{n}")
+        # the user's own images can appear in scenes (copied next to the scene code as static files)
+        mine = {f["name"] for f in p["files"] if f["kind"] == "image"}
+        for name in mine:
+            shutil.copy(pdir(pid) / "files" / name, work / "public" / name)
+        for s in shots:
+            s["images"] = [i for i in (s.get("images") or []) if i in mine] or sorted(mine)
         ctx = {"prompt": p.get("prompt") or "", "guide": p.get("guide") or ""}
         vids = await asyncio.to_thread(scenes.render, shots, look, ctx, size, work, cfg, lambda m: _stage(pid, m, 62))
         return {k: (vids[n], voices[n][0] if n in voices else None) for n, k in enumerate(idx)}
