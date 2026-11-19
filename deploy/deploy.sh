@@ -70,7 +70,7 @@ set -euo pipefail
 cd /home/ubuntu/autosocial/app
 B=~/autosocial/deploy-backups/$(date +%Y%m%d-%H%M%S); mkdir -p "$B"
 cat /tmp/autosocial-deploy.list /tmp/autosocial-deploy.del | grep -v '^$' | while read -r f; do
-  [ -f "$f" ] && mkdir -p "$B/$(dirname "$f")" && cp -p "$f" "$B/$f"; done
+  if [ -f "$f" ]; then mkdir -p "$B/$(dirname "$f")"; cp -p "$f" "$B/$f"; fi; done
 sudo systemctl stop autosocial
 tar xzf /tmp/autosocial-deploy.tgz
 grep -v '^$' /tmp/autosocial-deploy.del | while read -r f; do rm -f "$f"; done || true
