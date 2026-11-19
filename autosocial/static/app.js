@@ -353,6 +353,15 @@ async function loadSchedule() {
   $$("[data-cancel]").forEach(b => b.onclick = async () => { await api(`/api/posts/${b.dataset.cancel}/cancel`, { method: "POST" }); loadSchedule(); });
 }
 
+// live updates never redraw a page while a video on it is playing (that killed playback after 10-15 s);
+// the page catches up when the video is paused or ends
+let RELOAD_LATER = null;
+const isPlaying = () => $$(".page.active video").some(v => !v.paused && !v.ended);
+function softReload(fn) { if (isPlaying()) { RELOAD_LATER = fn; return; } fn(); }
+["pause", "ended"].forEach(ev => document.addEventListener(ev, e => {
+  if (e.target.tagName === "VIDEO" && RELOAD_LATER && !isPlaying()) { const f = RELOAD_LATER; RELOAD_LATER = null; setTimeout(f, 400); }
+}, true));
+
 // ---------------------------------------------------------------- director (long videos)
 const DSTATUS = {
   planned: ["Planned", "secondary"], voicing: ["Voiceover", "secondary"], rendering: ["Rendering", "secondary"],
@@ -427,7 +436,7 @@ function dsegCard(s) {
   return `<div class="dseg">
     ${s.thumb_url ? `<div class="dseg-th" ${s.video_url ? `data-play="${s.video_url}" title="Play"` : ""}><img src="${s.thumb_url}" alt="" loading="lazy">${s.video_url ? `<span class="dplay">▶ ${s.duration ? fmtDur(s.duration) : ""}</span>` : ""}</div>` : `<div class="dseg-ph"></div>`}
     <div class="dseg-b">
-      <div class="row" style="gap:6px">${s.score ? `<span class="badge ${s.score >= 75 ? "ok" : s.score >= 60 ? "info" : "warn"}">${s.score}</span>` : ""}${dbadge(s.used_by && s.status === "ready" ? "used" : s.status)}${s.short_moment_id ? `<span class="badge">short #${s.short_moment_id}</span>` : ""}</div>
+      <div class="row" style="gap:6px">${s.score ? `<span class="badge ${s.score >= 75 ? "ok" : s.score >= 60 ? "info" : "warn"}">${s.score}</span>` : ""}${dbadge(s.used_by && s.status === "ready" ? "used" : s.status)}${s.short_moment_id ? `<span class="badge">short #${s.short_moment_id}</span>` : ""}${s.kind === "arc" ? `<span class="badge info">story arc</span>` : ""}</div>
       <div class="sm" style="font-weight:500">${esc(s.channel || "")} <span class="muted xs">· ${esc(SRC[s.source] || s.source)}${s.views ? " · " + Number(s.views).toLocaleString() + " views" : ""}</span></div>
       <div class="muted xs dsum">${esc(s.summary || s.title || s.error || "")}</div>
       ${(s.topics || []).length ? `<div class="xs muted">${s.topics.map(t => "#" + esc(t)).join(" ")}</div>` : ""}
@@ -727,11 +736,11 @@ function connect() {
       const prev = MOMENTS.get(data.id) || {}, m = { ...prev, ...data };
       MOMENTS.set(m.id, m); renderFeed();
       if (!prev.id && m.trigger !== "manual") toast(`New moment on ${m.channel}`);
-      if (m.status === "review" && prev.status !== "review") { toast(`Ready to review: ${m.title || "#" + m.id}`); if (PAGE === "review") loadReview(); }
-      if (PAGE === "moments") loadMoments();
+      if (m.status === "review" && prev.status !== "review") { toast(`Ready to review: ${m.title || "#" + m.id}`); if (PAGE === "review") softReload(loadReview); }
+      if (PAGE === "moments") softReload(loadMoments);
       clearTimeout(window._st); window._st = setTimeout(refreshState, 800);
-    } else if (type === "posts") { if (PAGE === "schedule") loadSchedule(); }
-    else if (type === "director") { if (PAGE === "director") { clearTimeout(DTIMER); DTIMER = setTimeout(loadDirector, 1500); } }
+    } else if (type === "posts") { if (PAGE === "schedule") softReload(loadSchedule); }
+    else if (type === "director") { if (PAGE === "director") { clearTimeout(DTIMER); DTIMER = setTimeout(() => softReload(loadDirector), 1500); } }
     else if (type === "log") { if (PAGE === "logs") $("#logs").insertAdjacentHTML("afterbegin", logLine({ ...data, ts: Date.now() / 1000 })); }
   };
   ws.onclose = () => setTimeout(connect, 2000);

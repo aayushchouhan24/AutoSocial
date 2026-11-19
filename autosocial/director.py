@@ -160,9 +160,18 @@ class ScoutMoment(BaseModel):
     guess: int
 
 
+class Arc(BaseModel):
+    start: float
+    end: float
+    title: str
+    beats: str
+    guess: int
+
+
 class Scout(BaseModel):
     digest: str
     moments: List[ScoutMoment]
+    arcs: List[Arc]
 
 
 SCOUT = """You watch (via its transcript) a long GTA 6 stream or gameplay video that already happened, for a
@@ -177,6 +186,11 @@ YouTube channel network that makes long videos about GTA 6.
    examples of things the digest mentions (they work as b-roll for narration). Each is a [start, end] window of
    45-120 s in the video's own seconds that fully contains the setup and the payoff (the editor trims later).
    Skip menus, loading, sponsor reads and anything not GTA 6. guess = your 0-100 estimate.
+3. arcs: up to 3 CONTINUOUS stretches of 3-8 minutes that work on their own as a story chapter: a full mission
+   or heist, a long police chase, the first visit to a new place, a running bit that builds and pays off, a
+   tense escape. Something with a beginning, middle and end that viewers would watch uncut. title = what it is
+   ("xQc's first bank heist"), beats = 1-2 sentences on how it unfolds. start/end in the video's own seconds.
+   Return none if nothing in the transcript is a real story.
 You see the speech transcript with timestamps and the loudest stretches. Return fewer (or no) moments if the
 video has nothing good."""
 
@@ -239,7 +253,13 @@ For each channel you are given, plan one video:
 - angle: the idea in one sentence.
 - items: 8-18 library pieces in viewing order. Every segment_id may be used ONCE across ALL plans. Open strong,
   keep escalating, save the best for last, avoid two similar pieces in a row. in_t/out_t are seconds inside that
-  segment's file (stay inside the analysed in/out unless a few seconds more setup helps). 15-80 s per item.
+  segment's file (stay inside the analysed in/out unless a few seconds more setup helps). 15-80 s per moment;
+  STORY ARC pieces run 2-7 minutes (use most of the arc: they ARE the story) and are the backbone of stream
+  stories.
+- VARIETY (hard rules): every channel today gets a DIFFERENT format; at most ONE compilation across all
+  channels; if the library has STORY ARC pieces, at least one channel makes a stream_story built on 1-3 arcs
+  (plus a few moments from the same creator/session to bridge). Viewers want missions, heists, chases and real
+  sessions, not only random clips.
 - mode per item: "moment" = the footage is the star: short narration, then the moment plays with its own sound.
   "voiceover" = the narration is the star (explaining, telling the story, a list entry) and the footage is
   matching b-roll with its sound kept low. Compilations and countdowns are mostly moments; explainers and
@@ -257,7 +277,9 @@ For each channel you are given, plan one video:
   taken from items that come LATER in the video). Max 8 words, shown as big text (spoken only if the video has
   narration elsewhere). Promise the payoff of the whole video. No "welcome back", no "in this video".
 - outro: max 8 words, shown on the end card (spoken only if the video has narration elsewhere).
-- title: under 60 characters, specific, curiosity without lying. thumb_text: 2-4 punchy words for the
+- title: under 60 characters, specific, curiosity without lying. Say what actually happens. NO clickbait
+  cliches: "losing it", "streamers react", "insane", "you won't believe", "gone wrong", "broke the internet",
+  "built different", "no chill", "zero filter". thumb_text: 2-4 punchy words for the
   thumbnail that ADD to the title (never repeat it). thumb_segment_id + thumb_t: the frame for the thumbnail.
 - description: 2-3 sentences for YouTube (no chapters, no links; they are added automatically).
 - tags: 8-15 YouTube tags.
@@ -746,7 +768,10 @@ class Director:
         resp = await asyncio.to_thread(ask, SCOUT.format(n=n_want), [{"type": "text", "text": text}], Scout, cfg)
         _upd("dlinks", lid, digest=resp.parsed_output.digest)
         moments = [m for m in resp.parsed_output.moments if 0 <= m.start < m.end <= (dur or 1e9) + 5][:n_want]
-        if not moments:
+        arcs = [x for x in resp.parsed_output.arcs if 0 <= x.start < x.end <= (dur or 1e9) + 5 and 150 <= x.end - x.start <= 600][:3]
+        pieces = [("moment", m.start, m.end, m.why) for m in moments] + \
+                 [("arc", x.start, x.end, f"STORY ARC: {x.title}. {x.beats}") for x in arcs]
+        if not pieces:
             return 0
         # 3) video for just those moments
         login = (link.get("login") or re.sub(r"[^a-z0-9_]", "", chan.lower())).removeprefix("yt-")
@@ -761,15 +786,20 @@ class Director:
                                     True, 7200)
             full = next(p for p in work.glob("full.*") if p.suffix in (".mp4", ".mkv", ".webm"))
         n = 0
-        for i, m in enumerate(moments):
-            self._stage(lid, f"Cutting moment {i + 1}/{len(moments)}", 82 + 17 * i / len(moments), (len(moments) - i) * 20)
-            a, b = max(0.0, m.start - 8), m.end + 8
-            sid = db.insert("dsegments", dict(FIELDS["dsegments"], key=f"{link['key']}@{int(m.start)}",
+        for i, (kind, m_start, m_end, why) in enumerate(pieces):
+            self._stage(lid, f"Cutting {'story arc' if kind == 'arc' else 'moment'} {i + 1}/{len(pieces)}",
+                        82 + 17 * i / len(pieces), (len(pieces) - i) * 20)
+            pad = 3 if kind == "arc" else 8
+            a, b = max(0.0, m_start - pad), m_end + pad
+            key = f"{link['key']}@{int(m_start)}" + ("-arc" if kind == "arc" else "")
+            if db.exists("dsegments", {"key": key}):
+                continue
+            sid = db.insert("dsegments", dict(FIELDS["dsegments"], key=key, kind=kind,
                                               source="youtube" if yt else "twitch_vod",
                                               platform="youtube" if yt else "twitch", login=login, channel=chan,
-                                              url=link["url"] + (f"&t={int(m.start)}" if yt else f"?t={int(m.start)}s"),
+                                              url=link["url"] + (f"&t={int(m_start)}" if yt else f"?t={int(m_start)}s"),
                                               title=title, views=link.get("views") or meta.get("view_count") or 0,
-                                              summary=m.why, link_id=lid, status="cutting",
+                                              summary=why, link_id=lid, status="cutting",
                                               created_at=_now(), updated_at=_now()))
             out = SEG_DIR / f"{sid}.mp4"
             try:
@@ -829,7 +859,11 @@ class Director:
             fr = []
             for i, f in enumerate((0.12, 0.4, 0.68, 0.9)):
                 fr.append((f * dur, await asyncio.to_thread(frame, path, f * dur, SEG_DIR / f"{sid}_f{i}.jpg")))
-            text = (f"Creator: {seg.get('channel')} ({seg.get('platform')})\nSource title: {seg.get('title') or '?'}\n"
+            arc_note = ("THIS IS A STORY ARC (a whole mission/chase/sequence for a long video): in_t/out_t should keep the "
+                        "whole story (just trim dead air at the very start and end), and score it as a story chapter "
+                        "(is it gripping start to finish?), not as a single moment. short_worthy = false.\n"
+                        if seg.get("kind") == "arc" else "")
+            text = (arc_note + f"Creator: {seg.get('channel')} ({seg.get('platform')})\nSource title: {seg.get('title') or '?'}\n"
                     f"Views: {seg.get('views') or '?'}\nLength: {dur:.1f}s\n"
                     + (f"Scout note: {seg['summary']}\n" if seg.get("summary") else "")
                     + f"\nTRANSCRIPT ({tx.get('language')}):\n"
@@ -1037,7 +1071,8 @@ class Director:
 
     @staticmethod
     def _seg_line(s):
-        return (f"[{s['id']}] {s.get('channel')} ({s.get('platform')})"
+        return (f"[{s['id']}]" + (f" STORY ARC {s['out_t'] - s['in_t']:.0f}s" if s.get("kind") == "arc" else "")
+                + f" {s.get('channel')} ({s.get('platform')})"
                 + (f" from source {s['link_id']}" if s.get("link_id") else "")
                 + f" score {s['score']} {s.get('category')} "
                 f"| in {s['in_t']:.0f}s out {s['out_t']:.0f}s of {s['duration']:.0f}s | views {s.get('views') or '-'} "
@@ -1246,8 +1281,8 @@ class Director:
             tb = min(tseg["duration"], ta + 6.5)
             mont = Path(tseg["path"])
             mood = ((plan.get("edit") or {}).get("cold_open_music") or "hype")
-            hfx = self._fx({"mode": "voiceover"}, {"music": mood, "captions": False}, {}, ta, tb, work, 0, mstate) \
-                if mood != "none" else {}
+            hfx = self._fx({"mode": "voiceover"}, {"music": mood, "captions": False}, tseg, ta, tb, work, 0, mstate) \
+                if mood != "none" else {"overlays": tseg.get("overlays") or {}}     # chat blurred here too
             hp = work / "p000.mp4"
             hook_card = None if vo.get("hook") else (plan.get("hook") or "")[:70] or None
             hd = await asyncio.to_thread(longform.part, mont, ta, tb, hp, *(vo.get("hook") or (None, 0)),
@@ -1394,7 +1429,7 @@ def panel(director):
     segs = db.find("dsegments", {"created_at": {"$gt": _now() - 96 * 3600}}, sort=[("id", -1)], limit=400,
                    fields=["status", "score", "channel", "platform", "summary", "topics", "thumb", "url", "title",
                            "category", "error", "used_by", "short_moment_id", "source", "created_at", "views",
-                           "path", "link_id", "duration"])
+                           "path", "link_id", "duration", "kind"])
     for s in segs:
         s["thumb_url"] = media_url(s["thumb"]) if s.get("thumb") else None
         s["video_url"] = media_url(s["path"]) if s.get("path") and Path(s["path"]).exists() else None

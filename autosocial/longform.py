@@ -412,11 +412,12 @@ def still(img: Path, out: Path, narr: Path | None, narr_len: float, text: str):
 
 
 def preview(src: Path, out: Path):
-    """Light 720p copy for the panel player (the master is ~9 Mbps and stutters on normal connections)."""
+    """1080p copy at ~6 Mbps for the panel player (the master is ~9-14 Mbps)."""
     head = FF + ["-i", str(src)]
-    tail = ["-vf", "scale=-2:720", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(out)]
+    tail = ["-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", str(out)]
     try:
-        run(head + ["-c:v", "h264_nvenc", "-preset", "p4", "-b:v", "2500k", "-maxrate", "3500k", "-bufsize", "5M"] + tail,
+        run(head + ["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "23", "-b:v", "6M", "-maxrate", "8M",
+                    "-bufsize", "12M"] + tail,
             timeout=1800)
     except Exception:
         run(head + ["-c:v", "libx264", "-preset", "veryfast", "-crf", "26"] + tail, timeout=3600)
