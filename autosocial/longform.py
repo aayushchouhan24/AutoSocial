@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .config import ASSETS, FFMPEG
 from .events import log
-from .media import probe, run
+from .media import cuda_in, probe, run
 from .render import encoder, sfx_path
 
 W, H, FPS = 1920, 1080, 30
@@ -243,7 +243,7 @@ def part(src: Path, a: float, b: float, out: Path, narr: Path | None = None, nar
     total = max(dur_eff, narr_at + narr_len + 0.5) if narr else dur_eff
     hold = total - dur_eff
     tmp = out.with_suffix("")
-    cmd = FF + ["-hwaccel", "cuda", "-ss", f"{a:.3f}", "-t", f"{dur:.3f}", "-i", str(src)]
+    cmd = FF + [*cuda_in(), "-ss", f"{a:.3f}", "-t", f"{dur:.3f}", "-i", str(src)]
     idx = 1
     if not info["audio"]:
         cmd += ["-f", "lavfi", "-t", f"{dur:.3f}", "-i", "anullsrc=r=48000:cl=stereo"]

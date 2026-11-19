@@ -6,7 +6,7 @@ from pathlib import Path
 
 from .config import FFMPEG, SFX_DIR
 from .events import log
-from .media import frame, probe, run
+from .media import cuda_in, frame, has_gpu, probe, run
 
 W, H = 1080, 1920
 YELLOW, RED, WHITE = "&H0000E5FF&", "&H004D4DFF&", "&H00FFFFFF&"
@@ -80,7 +80,7 @@ def encoder():
     global _encoder
     if _encoder is None:
         out = run([FFMPEG, "-hide_banner", "-encoders"]).decode("utf8", "ignore")
-        _encoder = "h264_nvenc" if "h264_nvenc" in out else "libx264"
+        _encoder = "h264_nvenc" if "h264_nvenc" in out and has_gpu() else "libx264"
     return _encoder
 
 
@@ -311,7 +311,7 @@ def render(raw: Path, plan: dict, words: list, channel: str, layout: str, faceca
     # --- inputs: one seeked input per part, concatenated in story order
     inputs = []
     for p in parts:
-        inputs += ["-hwaccel", "cuda", "-ss", f"{p['a']:.3f}", "-t", f"{p['b'] - p['a']:.3f}", "-i", str(raw)]
+        inputs += [*cuda_in(), "-ss", f"{p['a']:.3f}", "-t", f"{p['b'] - p['a']:.3f}", "-i", str(raw)]
     n = len(parts)
     lens = [p["b"] - p["a"] for p in parts]
     v = "".join(f"[{i}:v]setpts=PTS-STARTPTS,trim=duration={lens[i]:.3f}[v{i}];" for i in range(n))

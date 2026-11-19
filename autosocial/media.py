@@ -57,6 +57,23 @@ def frame(src, t, out, width=640):
     return out
 
 
+_GPU = None
+
+
+def has_gpu():
+    """An NVIDIA GPU is usable here (the main server). ffmpeg is built with CUDA/NVENC everywhere, so ask the system."""
+    global _GPU
+    if _GPU is None:
+        import os
+        _GPU = os.path.exists("/dev/nvidia0") or os.path.exists("/dev/nvidiactl")
+    return _GPU
+
+
+def cuda_in():
+    """ffmpeg input flags for GPU decoding, or nothing on a machine without a GPU (the worker)."""
+    return ["-hwaccel", "cuda"] if has_gpu() else []
+
+
 def tiny_frames(src, fps=4):
     """64x36 grayscale frames at `fps` as raw bytes. Decodes on the GPU when it can (about 10x less CPU)."""
     tail = ["-an", "-f", "rawvideo", "pipe:1"]
