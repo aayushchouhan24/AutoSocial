@@ -194,7 +194,7 @@ class Pipeline:
             plan["cuts"] += holes                       # audio dropouts in the recording itself
             out = RENDERS_DIR / str(mid) / f"short_r{rnd}.mp4"
             args = (raw, plan, words, m["channel"], layout, facecam, cfg, out)
-            if offload.worker():                       # the worker server renders it; this server stays free
+            if await asyncio.to_thread(offload.has_room):   # a free worker slot renders it; when full, this server helps
                 path, thumb, used = await asyncio.to_thread(offload.run, "render_short", args, {}, [raw], [out],
                                                             lambda: render(*args))
             else:
