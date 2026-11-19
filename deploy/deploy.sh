@@ -92,3 +92,29 @@ echo "SERVICE NOT HEALTHY. Restore with: cp -r $B/* /home/ubuntu/autosocial/app/
 exit 1
 REMOTE
 say "deployed $(git rev-parse --short "$NEW") to $IP"
+
+# ---- the render worker (autosocial-worker), if one is running: same files, restart its service.
+# Never fails the deploy: without a worker the main server simply does all the work itself.
+WID=$(aws ec2 describe-instances --region $REGION --filters Name=tag:Name,Values=autosocial-worker Name=instance-state-name,Values=running \
+      --query "Reservations[0].Instances[0].InstanceId" --output text 2>/dev/null || true)
+if [ -n "$WID" ] && [ "$WID" != "None" ]; then
+  WIP=$(aws ec2 describe-instances --region $REGION --instance-ids "$WID" --query "Reservations[0].Instances[0].PublicIpAddress" --output text)
+  if aws ec2-instance-connect send-ssh-public-key --region $REGION --instance-id "$WID" --instance-os-user ubuntu \
+       --ssh-public-key "$(cat "$KEY.pub")" >/dev/null 2>&1 \
+     && scp -q -i "$KEY" -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=15 \
+          "$TMP/d.tgz" "$TMP/del" "ubuntu@$WIP:/tmp/" \
+     && ssh -i "$KEY" -o BatchMode=yes -o ConnectTimeout=15 "ubuntu@$WIP" "REQ=$REQ NPM=$NPM SHA=$NEW bash -s" <<'WREMOTE'
+set -euo pipefail
+cd /home/ubuntu/autosocial/app
+tar xzf /tmp/d.tgz
+grep -v '^$' /tmp/del | while read -r f; do rm -f "$f"; done || true
+if [ "$REQ" = 1 ]; then /home/ubuntu/autosocial/venv/bin/pip install -q -r requirements.txt; fi
+if [ "$NPM" = 1 ]; then (cd motion && npm ci --no-audit --no-fund --silent); fi
+echo "$SHA" > DEPLOYED_SHA
+sudo systemctl restart autosocial-worker
+sleep 5; systemctl is-active -q autosocial-worker && echo "worker restarted"
+WREMOTE
+  then say "worker $WIP updated"
+  else printf '\033[1;33m[deploy] worker %s not updated (the main server does all work until it is)\033[0m\n' "$WIP" >&2
+  fi
+fi
