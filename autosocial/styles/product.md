@@ -12,7 +12,8 @@ A premium launch film: dark backgrounds, glowing gradients, confident type, a pr
 - Slow and smooth, 3-5 s per shot; one confident move per shot. End on the name + one line, held 2 s.
 
 ## Text
-- Big `<Title>` statements (1-5 words) instead of captions; subtitles only if the voice says more than the screen.
+- Captions are added automatically over the finished video, timed to the voice: never draw captions or the
+  narration in a scene. Only show words that are part of the picture (a sign, a calendar, a title card, a label).
 
 ## Recipe: the reveal
 ```tsx

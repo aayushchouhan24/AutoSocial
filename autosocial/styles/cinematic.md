@@ -16,7 +16,8 @@ letterbox. Every frame composed like a still from a film.
 - Wide establishing shots, then medium silhouettes. Hold shots 3-6 s. Hard cut to black (`<Fade>`) on endings.
 
 ## Text
-- `<Caption variant="subtitle">` only (small white film subtitles). Optional serif title card with `<Title font="Georgia, serif">`.
+- Captions are added automatically over the finished video, timed to the voice: never draw captions or the
+  narration in a scene. Only show words that are part of the picture (a sign, a calendar, a title card, a label).
 
 ## Recipe: hero silhouette at dusk
 ```tsx

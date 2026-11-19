@@ -18,7 +18,8 @@ drawn in the same line style. Readable at a glance on a phone.
 - `<Camera zoom={[1, 1.1]}>` for a slow push; cut to a close shot by scaling a character up (scale 3-4) for reactions.
 
 ## Text
-- Karaoke captions for shorts (`variant="karaoke"`, `per={3}`), subtitles for calm stories. Speech bubbles for dialogue.
+- Captions are added automatically over the finished video, timed to the voice: never draw captions or the
+  narration in a scene. Only show words that are part of the picture (a sign, a calendar, a title card, a label).
 
 ## Recipe: crowd laughs at the hero
 ```tsx

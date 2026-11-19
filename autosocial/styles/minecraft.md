@@ -18,7 +18,8 @@ A Minecraft movie, not gameplay: textured voxel worlds, warm villages, cinematic
 - Night and cave scenes must stay readable: torches, lit windows or a `<pointLight>` near the subject.
 
 ## Text
-- Cinematic stories: `<Caption variant="subtitle">` (small white). Hype/funny shorts: karaoke captions.
+- Captions are added automatically over the finished video, timed to the voice: never draw captions or the
+  narration in a scene. Only show words that are part of the picture (a sign, a calendar, a title card, a label).
 
 ## Recipe: establishing shot of the town at sunset
 ```tsx

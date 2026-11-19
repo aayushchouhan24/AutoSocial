@@ -17,7 +17,8 @@ squash-and-stretch energy.
 - Wide: kids at scale 1-1.4 in the town. `<Push>` or `<Camera>` for gentle moves. Cut often (2-4 s per shot).
 
 ## Text
-- Karaoke captions (`per={3}`) in the lower third for shorts; speech `<Bubble>`s for dialogue.
+- Captions are added automatically over the finished video, timed to the voice: never draw captions or the
+  narration in a scene. Only show words that are part of the picture (a sign, a calendar, a title card, a label).
 
 ## Recipe: close-up of the hero deciding
 ```tsx

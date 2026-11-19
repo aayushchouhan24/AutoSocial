@@ -26,8 +26,8 @@ toy city, a narrator telling a story, the camera cutting between faces and place
 - One idea per shot. A scene of 4-6 s can hold 2 quick cuts using `<Sequence from={...}>` with different `<World>`s.
 
 ## Text
-- Captions: short bold white phrases, 2-4 words, centred in the lower third, the spoken word highlighted:
-  `<Caption variant="karaoke" per={3} .../>`. No other text unless the story shows a sign or a calendar.
+- Captions are added automatically over the finished video, timed to the voice: never draw captions or the
+  narration in a scene. Only show words that are part of the picture (a sign, a calendar, a title card, a label).
 
 ## Pacing
 - Shorts: 2-5 s per shot, cut on every sentence. Start the first second already on a face or an action.

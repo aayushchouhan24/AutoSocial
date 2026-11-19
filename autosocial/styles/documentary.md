@@ -14,7 +14,8 @@ Calm, credible explainer: maps, dates, numbers, quotes and simple illustrations,
 - Slow drift/push on every shot (3-6 s). Reveal information step by step (items appear on the narration's words).
 
 ## Text
-- `<Caption variant="subtitle">` for narration; on-screen facts as clean labels (Inter/Montserrat, white or ink).
+- Captions are added automatically over the finished video, timed to the voice: never draw captions or the
+  narration in a scene. Only show words that are part of the picture (a sign, a calendar, a title card, a label).
 
 ## Recipe: the journey on a map
 ```tsx

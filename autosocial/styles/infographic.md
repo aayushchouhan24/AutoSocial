@@ -10,7 +10,8 @@ Clean data storytelling: icons, numbers, charts and simple diagrams that build u
 - Motion: items appear in order on the narration's words (spring pops, bars growing, numbers counting).
 
 ## Text
-- Labels under icons/numbers; karaoke captions only if the narration isn't already shown as labels.
+- Captions are added automatically over the finished video, timed to the voice: never draw captions or the
+  narration in a scene. Only show words that are part of the picture (a sign, a calendar, a title card, a label).
 
 ## Recipe: three powers vs one
 ```tsx

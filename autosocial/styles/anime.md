@@ -18,7 +18,8 @@ sunset or night skies, emotional beats that hit hard.
   faces for confrontations. Hold the emotional beat (tears, smile) 2-3 s.
 
 ## Text
-- Bold, big captions that slam in (`<Title>` for key lines like "THE GREAT FOG"), karaoke captions for narration.
+- Captions are added automatically over the finished video, timed to the voice: never draw captions or the
+  narration in a scene. Only show words that are part of the picture (a sign, a calendar, a title card, a label).
 
 ## Recipe: determined close-up with a power
 ```tsx
