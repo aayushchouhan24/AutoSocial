@@ -78,12 +78,36 @@ function renderHealth() {
   $("#health").innerHTML = `
     <div><span class="dot ${s.chat ? "ok" : "warn"}"></span>Twitch chat ${s.chat ? "connected" : "offline"}</div>
     <div><span class="dot ${s.helix ? "ok" : "warn"}"></span>Twitch API ${s.helix ? "on" : "off"}</div>
-    <div><span class="dot ${rec ? "live" : ""}"></span>${rec} recording · queue ${s.queue ?? 0}</div>${s.paused ? `<div><span class="dot"></span>Shorts, Director and posting paused: Editor is working</div>` : ""}`;
+    <div><span class="dot ${rec ? "live" : ""}"></span>${rec} recording · queue ${s.queue ?? 0}</div>${s.paused ? `<div><span class="dot"></span>Shorts, Director and posting paused: Editor is working</div>` : ""}${ytCookiesLine(s)}`;
   $("#c-live").textContent = rec || "";
   const c = s.counts || {};
   $("#c-review").textContent = c.review || "";
   $("#c-sched").textContent = c.scheduled || "";
 }
+
+// YouTube cookies: shown when YouTube is used; a dead or missing file gets an upload link right here
+function ytCookiesLine(s) {
+  const y = s.yt_cookies, yt = s.channels.some(c => c.url && /youtu/.test(c.url));
+  if (!y || (!yt && !y.present)) return "";
+  const [dot, text] = !y.present ? ["warn", "YouTube cookies missing"] : y.ok === false ? ["warn", "YouTube cookies expired"]
+    : y.ok ? ["ok", "YouTube cookies OK"] : ["", "YouTube cookies not checked yet"];
+  return `<div title="${esc(y.error || "")}"><span class="dot ${dot}"></span>${text} · <a href="#" id="yt-ck">${y.ok ? "replace" : "upload"}</a></div>`;
+}
+document.addEventListener("click", e => {
+  if (e.target.id !== "yt-ck") return;
+  e.preventDefault();
+  const inp = Object.assign(document.createElement("input"), { type: "file", accept: ".txt,text/plain" });
+  inp.onchange = async () => {
+    const f = inp.files[0];
+    if (!f) return;
+    toast("Testing the cookies with YouTube…");
+    const r = await fetch("/api/youtube/cookies", { method: "PUT", body: f });
+    if (r.ok) toast("YouTube cookies work. YouTube streams reconnect within 90 s");
+    else { let m = await r.text(); try { m = JSON.parse(m).detail || m; } catch { } toast(`Not saved: ${String(m).slice(0, 240)}`, true); }
+    refreshState();
+  };
+  inp.click();
+});
 
 function renderStats() {
   const c = STATE.counts || {}, s = STATE;

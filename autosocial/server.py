@@ -28,6 +28,8 @@ from . import stats as _stats  # noqa: E402
 _stats.start()             # Stats page sampler: history is ready when the page opens
 from . import offload as _offload  # noqa: E402
 _offload.drop_orphans()    # worker jobs whose waiter died with the previous process
+from . import ytcookies  # noqa: E402
+ytcookies.start()          # tests the YouTube cookies every 30 min and keeps the rotated ones
 
 
 class _GZipNotMedia:
@@ -656,6 +658,23 @@ def machine_stats(since: float = 0, host: str = ""):
     return {**stats.snapshot(since), "hosts": hosts, "host": me, "app": {
         "recording": sum(1 for c in st["channels"] if c["watching"]), "queue": st["queue"], "paused": st.get("paused"),
         "editor_busy": db.editor_busy(), "director": getattr(director, "busy", None)}}
+
+
+@app.get("/api/youtube/cookies")
+def yt_cookies_status(test: bool = False):
+    return ytcookies.check() if test else ytcookies.status()
+
+
+@app.put("/api/youtube/cookies")
+async def yt_cookies_upload(request: Request):
+    """Raw cookies.txt body. Tested with yt-dlp before it replaces the current cookies."""
+    data = await request.body()
+    if len(data) > 2 << 20:
+        raise HTTPException(413, "too big for a cookies.txt")
+    try:
+        return await asyncio.to_thread(ytcookies.replace, data)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
 
 
 @app.get("/api/logs")

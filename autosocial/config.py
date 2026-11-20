@@ -43,8 +43,8 @@ def yt_cookie_args(tag="default"):
     return args
 
 
-YT_BLOCKED_MSG = "Blocked by YouTube bot check. Needs a cookies file."
-YT_BLOCKED_HELP = f"put a YouTube cookies.txt at {YT_COOKIES} and restart (see README)"
+YT_BLOCKED_MSG = "Blocked by YouTube bot check: the YouTube cookies expired. Upload new ones in the sidebar."
+YT_BLOCKED_HELP = "upload a cookies.txt with the sidebar link (YouTube cookies), no restart needed"
 
 TWITCH_CLIENT_ID = os.getenv("TWITCH_CLIENT_ID", "").strip()
 TWITCH_CLIENT_SECRET = os.getenv("TWITCH_CLIENT_SECRET", "").strip()

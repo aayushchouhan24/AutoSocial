@@ -4,7 +4,7 @@ import asyncio
 import time
 from pathlib import Path
 
-from . import db
+from . import db, ytcookies
 from .chat import ChatClient
 from .detector import ChannelDetector
 from .events import log, publish
@@ -239,7 +239,7 @@ class Manager:
                 "series": list(self.detectors[lg].series)[-180:] if lg in self.detectors else [],
             })
         return {"channels": rows, "helix": self.helix.enabled, "chat": self.chat.connected,
-                "queue": self.pipeline.queue.qsize(), "paused": db.editor_busy()}
+                "queue": self.pipeline.queue.qsize(), "paused": db.editor_busy(), "yt_cookies": ytcookies.status()}
 
 
 def cleanup_finished(grace_min=20):
