@@ -904,10 +904,10 @@ async function loadStats() {
   if (!STATS.host) STATS.host = d.host;
   STATS.hist = [...STATS.hist, ...d.history].slice(-450);
   if (STATS.hist.length) STATS.last = STATS.hist[STATS.hist.length - 1].t;
-  renderStats(d);
+  renderMachine(d);
   STATS.timer = setTimeout(loadStats, 2000);
 }
-function renderStats(d) {
+function renderMachine(d) {
   const n = d.now || {};
   const tabs = `<div class="toolbar"><div class="seg" id="s-host">${(d.hosts || []).map(h => `<button data-h="${esc(h.name)}" class="${h.name === STATS.host ? "on" : ""}">
       ${h.role === "main" ? "Main server" : "Worker"} <span class="muted xs">${esc(h.name)}</span>${h.role === "worker" ? ` <span class="badge ${h.alive ? "ok" : "warn"}">${h.alive ? `${h.running ?? 0}/${h.slots ?? "?"} jobs` : "offline"}</span>` : ""}</button>`).join("")}</div>
@@ -965,7 +965,7 @@ function renderStats(d) {
       <div class="seg" id="s-sort"><button data-s="cpu" class="${STATS.sort === "cpu" ? "on" : ""}">By CPU</button><button data-s="mem" class="${STATS.sort === "mem" ? "on" : ""}">By memory</button></div></div>
       <table class="ctable" style="margin-top:8px"><tr><th>Process</th><th>PID</th><th>CPU</th><th>Memory</th><th>Threads</th><th>Running for</th></tr>
         ${procs.map(p => `<tr><td><b>${esc(p.kind)}</b><div class="muted xs truncate" style="max-width:640px" title="${esc(p.cmd)}">${esc(p.cmd || p.name)}</div></td><td class="muted">${p.pid}</td><td>${p.cpu}%</td><td>${bytes(p.mem)}</td><td class="muted">${p.threads}</td><td class="muted">${ago2(p.age)}</td></tr>`).join("")}</table></div>`;
-  $$("#s-sort button").forEach(b => b.onclick = () => { STATS.sort = b.dataset.s; renderStats(d); });
+  $$("#s-sort button").forEach(b => b.onclick = () => { STATS.sort = b.dataset.s; renderMachine(d); });
   bindHosts();
 }
 
