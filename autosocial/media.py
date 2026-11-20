@@ -160,11 +160,12 @@ def dead_air(rows, words, start, end, min_sec=1.4, pad=0.25):
 
 
 def timeline_text(rows, every=1):
-    """Compact table for prompts."""
-    lines = ["t | loud dB | motion | cut | words | chat | mood"]
+    """Compact table for prompts: CSV of whole numbers (padding and decimals cost tokens on every call, the model
+    needs neither)."""
+    lines = ["t,loud_dB,motion,cut,words,chat,mood"]
     for r in rows[::every]:
-        lines.append(f"{r['t']:>3} | {r['loud']:>6} | {r['motion']:>5} | {'X' if r['cut'] else ' '} | "
-                     f"{r['words']:>2} | {r['chat']:>3} | {r['mood']}")
+        lines.append(f"{r['t']},{round(r['loud'])},{round(r['motion'])},{'X' if r['cut'] else ''},"
+                     f"{r['words']},{r['chat']},{r['mood'] or ''}".rstrip(","))
     return "\n".join(lines)
 
 

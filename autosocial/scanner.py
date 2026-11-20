@@ -106,7 +106,7 @@ class StoryScanner:
                     spawn(self._scan(lg, cfg))
 
     async def _scan(self, lg, cfg):
-        from .judge import ask
+        from .judge import ask, chat_text
         from .media import extract
         from .transcribe import speech_language, transcribe
         try:
@@ -125,7 +125,7 @@ class StoryScanner:
             info = self.mgr.live.get(lg, {})
             text = (f"Streamer: {lg} | Game: {info.get('game_name') or '?'} | Title: {info.get('title') or '?'}\n\n"
                     "TRANSCRIPT:\n" + "\n".join(f"[{s['s']:6.1f}] {s['text']}" for s in tx["segments"]) +
-                    "\n\nCHAT:\n" + ("\n".join(f"[{ts - cs:6.1f}] {u}: {x}" for ts, u, x in chat) or "(none)"))
+                    "\n\nCHAT:\n" + (chat_text(chat, cs) or "(none)"))
             async with self.mgr.pipeline.ai:
                 resp = await asyncio.to_thread(ask, SCAN_SYSTEM, [{"type": "text", "text": text}], Finds, cfg)
             for f in resp.parsed_output.moments:

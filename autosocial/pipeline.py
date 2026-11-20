@@ -166,6 +166,16 @@ class Pipeline:
         if m["trigger"] != "manual" and v.get("ai", True) and (not v["keep"] or v["confidence"] < float(per_source(cfg, "judge_min_confidence", m["channel"]))):
             self.set_status(mid, "rejected", error=f"judge: {'drop' if not v['keep'] else 'confidence ' + format(v['confidence'], '.2f')} - {v.get('reason') or ''}"[:400])
             return
+        if m["trigger"] != "manual" and v.get("ai", True):
+            # the posting queue is already full of finished clips: rendering + critiquing an average clip now only
+            # feeds the "queue full" pruner (199 clips went that way, each fully rendered and critiqued first).
+            # Only a strong judge verdict is worth the spend until the queue drains.
+            from .publisher import pool
+            waiting = sum(1 for r in await asyncio.to_thread(pool, None, cfg) if r["status"] == "approved")
+            if waiting >= int(cfg.get("queue_max", 30)) and \
+                    v["confidence"] < float(cfg.get("queue_full_min_confidence", 0.9)):
+                self.set_status(mid, "dismissed", error=f"queue full ({waiting} clips waiting): not rendered")
+                return
         await self._render(mid)
 
     async def _render(self, mid, auto_edit=True):

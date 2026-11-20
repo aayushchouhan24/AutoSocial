@@ -15,7 +15,7 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from .events import log
-from .judge import ask
+from .judge import ask, cached
 
 MOTION_DIR = Path(__file__).resolve().parent.parent / "motion"
 STYLE_DIR = Path(__file__).resolve().parent / "styles"
@@ -121,13 +121,13 @@ Output only the file content. Rules:
   interpolateColors(value, [a, b], ["#hex1", "#hex2"]) from "remotion"; build CSS strings after interpolating numbers.
 - Imports allowed ONLY from "react", "remotion", "../../kit", "@remotion/three", "@react-three/fiber", "three".
   No network, no fetch, no browser storage, no external URLs, no fonts from the web.
-- The frame is {W}x{H} at 30 fps and the scene lasts {SECONDS} s; use the whole frame, keep text inside the middle 90%
+- The frame is {W}x{H} at 30 fps and the scene lasts as long as the message says; use the whole frame, keep text inside the middle 90%
   (for vertical video keep text away from the bottom 15% too). Text must be large and readable on a phone.
 - Animate everything: something must move at all times; big moments get a pop, flash or shake. No static slides.
 - NEVER draw captions, subtitles or the narration text: captions are added over the whole finished video afterwards,
   timed to the real voice (the kinetic-typography style is the only exception: its big words ARE the visuals).
   Keep the lower 30% of a 9:16 frame (lower 15% of 16:9) free of important detail: captions go there.
-  The narration is spoken {VO_START}-{VO_END}: time the action to it.
+  The narration is spoken at the times the message gives: time the action to it.
 - Faces, not backs: characters face the camera (or three-quarter) unless the shot is deliberately from behind.
 - Use the kit (documented below) as building blocks; add your own SVG/divs/three.js for anything else.
 - Images: only the user's files listed under IMAGES (use them where they fit), via <Still src="..."/> or
@@ -235,9 +235,11 @@ def write_scene(shot, look, ctx, size, cfg, error=None, prev=None):
         guide = skill.read_text(encoding="utf8")
     w, h = size
     vo = shot.get("vo") or (0, 0)
-    sys = (SCENE_RULES.replace("{W}", str(w)).replace("{H}", str(h)).replace("{SECONDS}", f"{shot['seconds']:.1f}")
-           .replace("{VO_START}", f"{vo[0]:.2f}").replace("{VO_END}", f"{vo[1]:.2f}") + "\n" + KIT_DOC)
-    text = (f"VIDEO: {ctx['prompt']}\nGUIDELINES: {ctx.get('guide') or '(none)'}\n\nVISUAL STYLE: {label}\n{guide}\n\n"
+    # the system prompt is the same for every scene of an edit (rules + kit + style, ~4.2k tokens), so it is
+    # cached: later scenes, repairs and redos read it at a tenth of the price. Per-scene facts go in the message.
+    sys = cached(SCENE_RULES.replace("{W}", str(w)).replace("{H}", str(h)) + "\n" + KIT_DOC +
+                 f"\n\nVISUAL STYLE: {label}\n{guide}")
+    text = (f"VIDEO: {ctx['prompt']}\nGUIDELINES: {ctx.get('guide') or '(none)'}\n\n"
             f"THIS SCENE ({shot['index'] + 1} of {ctx['count']}, {shot['seconds']:.1f} s):\n{shot['scene']}\n\n"
             f"NARRATION (spoken {vo[0]:.2f}-{vo[1]:.2f} s): {shot.get('narration') or '(none: music only)'}\n"
             f"ON-SCREEN TEXT: {shot.get('card') or '(your call)'}\n"

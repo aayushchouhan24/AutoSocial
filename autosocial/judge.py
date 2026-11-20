@@ -119,6 +119,27 @@ def fallback_verdict(moment, peak, clip_duration, why):
             "sfx": [], "ai": False}
 
 
+def chat_text(lines, t0, repeat=3):
+    """Chat for a prompt. Spam (the same message from many viewers: "LUL", "W", "KEKW KEKW") becomes one line
+    with a count at its first time; everything else stays as written, with its time and user."""
+    def norm(x):
+        words = x.lower().split()
+        return " ".join(dict.fromkeys(words))[:80]      # "kekw kekw kekw" -> "kekw"
+    seen = {}
+    for ts, u, x in lines:
+        k = norm(x)
+        if k:
+            seen.setdefault(k, []).append((ts, u, x))
+    out = []
+    for k, hits in seen.items():
+        if len(hits) >= repeat:
+            out.append((hits[0][0], f"{hits[0][2][:80]}  (x{len(hits)} from {len({u for _, u, _ in hits})} viewers, "
+                                    f"{hits[0][0] - t0:.0f}-{hits[-1][0] - t0:.0f}s)"))
+        else:
+            out += [(ts, f"{u}: {x}") for ts, u, x in hits]
+    return "\n".join(f"[{ts - t0:6.1f}] {line}" for ts, line in sorted(out, key=lambda o: o[0]))
+
+
 def _img(path):
     return {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
                                          "data": base64.standard_b64encode(path.read_bytes()).decode()}}
@@ -126,7 +147,7 @@ def _img(path):
 
 def judge(moment, transcript, chat_lines, frames, clip_start_ts, clip_duration, cfg, timeline=""):
     tx = "\n".join(f"[{s['s']:6.1f}-{s['e']:6.1f}] {s['text']}" for s in transcript["segments"]) or "(no speech)"
-    chat = "\n".join(f"[{ts - clip_start_ts:6.1f}] {u}: {x}" for ts, u, x in chat_lines) or "(no chat captured)"
+    chat = chat_text(chat_lines, clip_start_ts) or "(no chat captured)"
     peak = moment["peak_ts"] - clip_start_ts
     text = (
         f"Streamer: {moment['channel']}\nStream title: {moment.get('stream_title') or '?'}\n"
@@ -203,6 +224,12 @@ def clean_segments(segs, raw_dur, style="story", max_total=60.0):
 def span(segs):
     body = [s for s in segs if s.get("role") != "teaser"] or segs
     return min(s["start"] for s in body), max(s["end"] for s in body)
+
+
+def cached(system: str):
+    """A system prompt marked for prompt caching: repeats within 5 min cost a tenth of normal input. Only worth it
+    (and only works) for prompts of 4096+ tokens on Opus 4.5 - smaller ones are silently sent uncached."""
+    return [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
 
 
 def ask(system, content, output_model, cfg):

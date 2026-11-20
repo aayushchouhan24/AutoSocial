@@ -170,6 +170,7 @@ DEFAULT_SETTINGS = {
     "editor_review_min": 75,         # Editor: review score that passes without a remake
     "queue_max": 30,                 # waiting clips kept; the lowest-scoring extras are deleted
     "queue_low_score": 70,           # once half the queue scores all_channels_min_score+, clips under this are deleted
+    "queue_full_min_confidence": 0.9,   # with a full queue, only clips the judge is this sure about get rendered
     "all_channels_min_score": 75,    # clips this good post to EVERY channel (others: one channel each)        # don't post clips older than this (hype fades)
     # --- analysis
     "dead_air_cut": True,            # auto-remove silent, static gaps inside a clip
