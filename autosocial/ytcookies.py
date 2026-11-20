@@ -26,6 +26,9 @@ _lock = threading.Lock()
 def status():
     _status["present"] = YT_COOKIES.is_file()
     _status["updated_at"] = YT_COOKIES.stat().st_mtime if _status["present"] else 0.0
+    if _status["updated_at"] > _status["checked_at"] + 5 and _status["ok"] is False:   # replaced since the last
+        _status.update(ok=None, error="")                                             # check: test it soon
+        threading.Thread(target=check, daemon=True).start()
     return dict(_status)
 
 
