@@ -172,6 +172,39 @@ def check_look(shot, video: Path, cfg):
         return True, ""
 
 
+# Real failures from production renders and the frame check, with the fix. Part of the (cached) system prompt:
+# every scene avoids them up front instead of paying for a repair round.
+SCENE_PITFALLS = """
+MISTAKES THAT BROKE SCENES OR GOT THEM REJECTED IN PRODUCTION (avoid every one):
+1. "R3F: Div is not part of the THREE namespace": an HTML element (div, span, p, img, svg), AbsoluteFill, Caption,
+   Title, Bubble, Sky, Stickman, Kid or a <Sequence> without layout="none" was put INSIDE <World>. Inside <World> only
+   3D kit parts and three.js elements; everything 2D goes after </World> as a sibling inside a fragment.
+2. "Minified React error #130 ... undefined": a name imported from "../../kit" that does not exist (an invented
+   component like Dragon, Car, Tree3D). Import only names listed in the kit docs; draw anything else yourself.
+3. "Non-numeric strings can only be interpolated using Easing.step": interpolate() was given colour strings or
+   undefined. interpolate() takes numbers only; for colours use interpolateColors(); build CSS strings after.
+4. "inputRange must be strictly monotonically increasing" / "inputRange must contain only numbers": two keyframes
+   with the same time, times out of order, or a time computed as NaN/undefined. Use kf(t, [[t0, v0], ...]) with
+   increasing times, all of them numbers, and clamp any computed time inside the scene's length.
+5. The camera inside a wall, a building, the ground or another character, so the frame is one flat colour. Use
+   shot(kind, {at, face, target}) for 3D cameras; keep cameras on streets/open ground, never at a building's
+   position, and keep at least 3 units between the camera and any character it is not filming.
+6. A character seen from behind or as a tiny figure in a corner when the scene is about them. The subject faces the
+   camera (face/yaw toward it) and fills a good part of the frame; for crowds use shot("crowd", {size}).
+7. Fog or darkness hiding the subject (washed-out grey or near-black frames). Keep fogDensity <= 0.6 unless the scene
+   is literally about fog, put the subject close to the camera, and give night scenes a moon, lamps or windows.
+8. Text that the brief asked for (a sign, a label, a calendar date) missing or too faint to read. Draw it big, high
+   contrast, inside the middle 90%, and keep it on screen at least 1.5 s; never in the bottom caption zone.
+9. A scene that ignores its brief: a different place, the wrong characters, or a key action that never happens.
+   Every element named in THIS SCENE must be visible at some point, in that order, timed to the narration.
+10. A frozen scene: nothing moves for seconds. Something always moves (camera push or orbit, characters acting,
+    particles, a light change); change a character's pose every 0.5-2 s.
+11. Syntax that breaks the bundle: a missing closing tag or brace, a JSX comment outside braces, TypeScript generics
+    on arrow functions in .tsx (write function components instead), or an import after the code starts.
+12. Anything that reaches outside the renderer (fetch, timers, random() from Math instead of remotion's random, Date)
+    makes frames differ between renders: use remotion's random(seed) and the current frame only.
+"""
+
 _ALLOWED = {"react", "remotion", "../../kit", "@remotion/three", "@react-three/fiber", "three"}
 _BANNED = re.compile(r"\b(fetch|XMLHttpRequest|WebSocket|EventSource|eval|Function|require|importScripts|localStorage|"
                      r"sessionStorage|indexedDB|document\.cookie|navigator|window\.open|process)\b|import\s*\(|https?://(?!www\.w3\.org)")
@@ -227,18 +260,39 @@ def _strip(code: str) -> str:
     return (m.group(1) if m else code).strip() + "\n"
 
 
-def write_scene(shot, look, ctx, size, cfg, error=None, prev=None):
-    """Claude writes the code of one scene. shot: {scene, narration, card, seconds, images, vo: (start, end)}."""
+def scene_system(look, size):
+    """The scene writer's system prompt: the same for every scene of an edit (rules + kit + pitfalls + style,
+    4.1k+ tokens, over Opus 4.5's 4096-token caching minimum), so later scenes, repairs and redos read it from the
+    cache at a tenth of the price. Per-scene facts go in the message."""
     label, guide = STYLES.get(look, STYLES["kinetic"])
     skill = STYLE_DIR / f"{look}.md"
     if skill.exists():                       # the style's full skill: look, camera, text, recipes, don'ts
         guide = skill.read_text(encoding="utf8")
-    w, h = size
+    return cached(SCENE_RULES.replace("{W}", str(size[0])).replace("{H}", str(size[1])) + "\n" + KIT_DOC +
+                  "\n" + SCENE_PITFALLS + f"\nVISUAL STYLE: {label}\n{guide}")
+
+
+def warm_cache(look, size, cfg):
+    """One tiny call that writes the scene prompt to the cache, so scenes written in parallel all read it
+    (parallel first calls would each pay to write it)."""
+    from .judge import AI_PROVIDER, AWS_REGION, CLAUDE_MODEL
+    try:
+        import anthropic
+        if AI_PROVIDER == "bedrock" and ":" in CLAUDE_MODEL:
+            c = anthropic.AnthropicBedrock(aws_region=AWS_REGION)
+            r = c.messages.create(model=CLAUDE_MODEL, max_tokens=1, system=scene_system(look, size),
+                                  extra_body={"anthropic_version": "bedrock-2023-05-31"},
+                                  messages=[{"role": "user", "content": "ready"}])
+            from . import costs
+            costs.claude(r.usage, SceneCode)
+    except Exception as e:
+        log(f"editor: scene cache warm-up failed (scenes still render): {str(e)[:160]}", "warn")
+
+
+def write_scene(shot, look, ctx, size, cfg, error=None, prev=None):
+    """Claude writes the code of one scene. shot: {scene, narration, card, seconds, images, vo: (start, end)}."""
     vo = shot.get("vo") or (0, 0)
-    # the system prompt is the same for every scene of an edit (rules + kit + style, ~4.2k tokens), so it is
-    # cached: later scenes, repairs and redos read it at a tenth of the price. Per-scene facts go in the message.
-    sys = cached(SCENE_RULES.replace("{W}", str(w)).replace("{H}", str(h)) + "\n" + KIT_DOC +
-                 f"\n\nVISUAL STYLE: {label}\n{guide}")
+    sys = scene_system(look, size)
     text = (f"VIDEO: {ctx['prompt']}\nGUIDELINES: {ctx.get('guide') or '(none)'}\n\n"
             f"THIS SCENE ({shot['index'] + 1} of {ctx['count']}, {shot['seconds']:.1f} s):\n{shot['scene']}\n\n"
             f"NARRATION (spoken {vo[0]:.2f}-{vo[1]:.2f} s): {shot.get('narration') or '(none: music only)'}\n"
@@ -348,6 +402,7 @@ def render(shots, look, ctx, size, work: Path, cfg, progress=lambda m: None):
                 return None
 
         progress("Writing the scenes")
+        warm_cache(look, size, cfg)
         with ThreadPoolExecutor(4) as ex:
             # copy_context: thread-pool workers keep the cost attribution of this edit
             codes = [f.result() for f in [ex.submit(contextvars.copy_context().run, write, i) for i in range(len(shots))]]
