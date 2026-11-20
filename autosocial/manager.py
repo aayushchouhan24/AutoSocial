@@ -125,6 +125,20 @@ class Manager:
                                                enabled=1, created_at=time.time()))
             # manual channels first (by priority), then auto picks; offline manual ones are skipped
             want = list(yt) + [l for l in logins if l in live] + auto
+            # a YouTube source whose streamer is live on Twitch too (channel "yt-<login>", or its `twitch` field):
+            # record Twitch instead (no YouTube bot wall/cookies, and no duplicate clips of the same stream)
+            twins = {c["login"]: (c.get("twitch") or c["login"].removeprefix("yt-")).lower() for c in manual if c.get("url")}
+            if twins:
+                try:
+                    on_twitch = await self.helix.streams_for([t for t in twins.values() if t not in disabled])
+                except Exception as e:
+                    on_twitch = {}
+                    log(f"Twitch check for YouTube channels failed: {e}", "warn")
+                for y, t in twins.items():
+                    if t in on_twitch:
+                        live.setdefault(t, on_twitch[t])
+                        want = [x for x in want if x != t]
+                        want[want.index(y)] = t
         else:
             want = list(yt) + logins
         want = want[: int(cfg["max_recorders"])]
